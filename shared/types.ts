@@ -29,6 +29,8 @@ export interface Track {
   url?: string;
   /** 다른 서비스 곡을 YouTube에서 찾아 바꾼 경우 원래 곡 ID (sp:…) */
   sourceId?: string;
+  /** YouTube Music의 영상 종류 (OMV: 공식 뮤직비디오, UGC: 사용자가 올린 영상, ATV: 노래) */
+  musicVideoType?: string;
 }
 
 export interface CollectionDetail {

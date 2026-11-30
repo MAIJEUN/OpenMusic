@@ -17,6 +17,8 @@ export interface Prefs {
   lyricsOffsets: Record<string, number>;
   lyricsOverrides: Record<string, LyricsOverride>;
   lyricsAt: Record<string, number>;
+  /** 노래/동영상 전환을 끈 곡 (양수: 끔, 음수: 다시 켬, 크기는 바꾼 시각) */
+  versionOff: Record<string, number>;
   measured: Record<string, Measured>;
   measuredClearedAt: number;
 }
@@ -29,6 +31,7 @@ export function localPrefs(): Prefs {
     lyricsOffsets: u.lyricsOffsets,
     lyricsOverrides: u.lyricsOverrides,
     lyricsAt: u.lyricsAt,
+    versionOff: u.versionOff,
     measured: allMeasured(),
     measuredClearedAt: measuredClearedAt(),
   };
@@ -45,6 +48,7 @@ export function asPrefs(raw: unknown): Prefs | null {
     lyricsOffsets: rec<number>(p.lyricsOffsets),
     lyricsOverrides: rec<LyricsOverride>(p.lyricsOverrides),
     lyricsAt: rec<number>(p.lyricsAt),
+    versionOff: rec<number>(p.versionOff),
     measured: rec<Measured>(p.measured),
     measuredClearedAt: Number(p.measuredClearedAt) || 0,
   };
@@ -78,6 +82,13 @@ export function mergePrefs(a: Prefs, b: Prefs): Prefs {
     if (src.lyricsOverrides[id] !== undefined) lyricsOverrides[id] = src.lyricsOverrides[id];
   }
 
+  // 노래/동영상 전환 끄기: 곡마다 더 나중에 바꾼 쪽 (|값|이 바꾼 시각)
+  const versionOff: Record<string, number> = { ...a.versionOff };
+  for (const [id, v] of Object.entries(b.versionOff)) {
+    const cur = versionOff[id];
+    if (cur === undefined || Math.abs(v) > Math.abs(cur) || (Math.abs(v) === Math.abs(cur) && v > cur)) versionOff[id] = v;
+  }
+
   // 음량 측정값
   const cleared = Math.max(a.measuredClearedAt, b.measuredClearedAt);
   const measured: Record<string, Measured> = {};
@@ -99,6 +110,7 @@ export function mergePrefs(a: Prefs, b: Prefs): Prefs {
     lyricsOffsets,
     lyricsOverrides,
     lyricsAt,
+    versionOff,
     measured,
     measuredClearedAt: cleared,
   };
@@ -120,8 +132,8 @@ export const samePrefs = (a: Prefs, b: Prefs) => JSON.stringify(canon(a)) === JS
 
 /** 이 기기에 반영 (바뀐 부분만) */
 export function applyPrefs(local: Prefs, next: Prefs) {
-  const ui = { playback: next.playback, playbackAt: next.playbackAt, lyricsOffsets: next.lyricsOffsets, lyricsOverrides: next.lyricsOverrides, lyricsAt: next.lyricsAt };
-  const localUi = { playback: local.playback, playbackAt: local.playbackAt, lyricsOffsets: local.lyricsOffsets, lyricsOverrides: local.lyricsOverrides, lyricsAt: local.lyricsAt };
+  const ui = { playback: next.playback, playbackAt: next.playbackAt, lyricsOffsets: next.lyricsOffsets, lyricsOverrides: next.lyricsOverrides, lyricsAt: next.lyricsAt, versionOff: next.versionOff };
+  const localUi = { playback: local.playback, playbackAt: local.playbackAt, lyricsOffsets: local.lyricsOffsets, lyricsOverrides: local.lyricsOverrides, lyricsAt: local.lyricsAt, versionOff: local.versionOff };
   if (JSON.stringify(canon(ui)) !== JSON.stringify(canon(localUi))) useUi.getState().applySynced(ui);
   if (
     JSON.stringify(canon(next.measured)) !== JSON.stringify(canon(local.measured)) ||

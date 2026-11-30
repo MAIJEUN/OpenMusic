@@ -78,8 +78,14 @@ interface UiState {
   setPlayback: (patch: Partial<PlaybackSettings>) => void;
   /** 곡별 가사 설정(싱크·원곡·숨기기)을 마지막으로 바꾼 시각 */
   lyricsAt: Record<string, number>;
+  /**
+   * 노래/동영상 전환을 끈 곡 (다른 곡이 나올 때). 값은 바꾼 시각: 양수면 끔, 음수면 다시 켬
+   * (동기화할 때 '다시 켬'도 시각으로 남아야 되돌린 설정이 되살아나지 않는다)
+   */
+  versionOff: Record<string, number>;
+  setVersionOff: (videoId: string, off: boolean) => void;
   /** 동기화로 받은 설정을 반영한다 */
-  applySynced: (p: Pick<UiState, 'playback' | 'playbackAt' | 'lyricsOffsets' | 'lyricsOverrides' | 'lyricsAt'>) => void;
+  applySynced: (p: Pick<UiState, 'playback' | 'playbackAt' | 'lyricsOffsets' | 'lyricsOverrides' | 'lyricsAt' | 'versionOff'>) => void;
   /** 곡(영상 ID)별로 직접 맞춘 가사 싱크(초) */
   lyricsOffsets: Record<string, number>;
   /** 영상별 가사 설정: 숨기기, 직접 고른 원곡 */
@@ -128,6 +134,16 @@ export const useUi = create<UiState>()(
       lyricsOffsets: {},
       lyricsOverrides: {},
       lyricsAt: {},
+      versionOff: {},
+      setVersionOff: (videoId, off) =>
+        set((s) => {
+          const next = { ...s.versionOff };
+          delete next[videoId];
+          next[videoId] = off ? Date.now() : -Date.now();
+          const keys = Object.keys(next);
+          for (const k of keys.slice(0, Math.max(0, keys.length - 1000))) delete next[k];
+          return { versionOff: next };
+        }),
       applySynced: (p) => set(p),
       setLyricsOverride: (videoId, o) =>
         set((s) => {
@@ -181,6 +197,7 @@ export const useUi = create<UiState>()(
         lyricsOffsets: s.lyricsOffsets,
         lyricsOverrides: s.lyricsOverrides,
         lyricsAt: s.lyricsAt,
+        versionOff: s.versionOff,
       }),
       merge: (persisted, current) => {
         const p = (persisted ?? {}) as Partial<UiState>;
@@ -189,6 +206,9 @@ export const useUi = create<UiState>()(
     },
   ),
 );
+
+/** 이 곡은 노래/동영상 전환을 꺼 두었는지 */
+export const isVersionOff = (videoId: string) => (useUi.getState().versionOff[videoId] ?? 0) > 0;
 
 export const toast = (text: string, opts?: { actionLabel?: string; action?: () => void }) =>
   useUi.getState().toast(text, opts);
