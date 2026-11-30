@@ -113,7 +113,7 @@ export const api = {
     if (q.duration) p.set('duration', String(Math.round(q.duration)));
     return cachedGet<Track | null>(`/match?${p}`, 24 * 60 * 60_000);
   },
-  counterpart: (videoId: string) => cachedGet<Counterpart | null>(`/counterpart/${enc(videoId)}`, 24 * 60 * 60_000),
+  counterpart: (videoId: string) => cachedGet<Counterpart | null>(`/counterpart/${enc(videoId)}?v=2`, 24 * 60 * 60_000),
   /** 가사 (시간 동기화 가사가 있으면 synced 포함). 외부 가사 DB 검색용으로 곡 정보를 함께 보낸다 */
   lyrics: (
     videoId: string,

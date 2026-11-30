@@ -179,6 +179,7 @@ export function trackFromListItem(item: AnyNode, fallback: TrackFallback = {}): 
     explicit: isExplicit(item.badges),
     isVideo: vt ? vt !== 'MUSIC_VIDEO_TYPE_ATV' : undefined,
     extra: extraText || undefined,
+    ...(vt ? { musicVideoType: String(vt).replace('MUSIC_VIDEO_TYPE_', '') } : {}),
   };
 }
 

@@ -12,7 +12,7 @@ import { skipSegments } from '../lib/sponsorblock';
 import { fetchCounterpart, mapTime } from '../player/useAudioVersion';
 import { artistNames, formatTime } from '../lib/format';
 import { player, usePlayer, type QueueItem } from '../store/player';
-import { useUi, type LyricsOverride, type MenuState, type NowPlayingTab } from '../store/ui';
+import { toast, useUi, type LyricsOverride, type MenuState, type NowPlayingTab } from '../store/ui';
 import { Equalizer } from './Equalizer';
 import { IconButton } from './IconButton';
 import { openMenuFromEvent, saveTracksTo, trackMenuItems } from './menus';
@@ -23,6 +23,37 @@ const TABS: { id: NowPlayingTab; label: string }[] = [
   { id: 'upnext', label: '다음 트랙' },
   { id: 'lyrics', label: '가사' },
 ];
+
+/** 노래/동영상 전환으로 다른 곡이 나올 때 끄는 버튼 */
+function VersionNote({ track }: { track: Track }) {
+  const playingId = usePlayer((s) => s.playingId);
+  const off = useUi((s) => (s.versionOff[track.videoId] ?? 0) > 0);
+  const set = (v: boolean) => useUi.getState().setVersionOff(track.videoId, v);
+  if (off) {
+    return (
+      <div className="np__version-note">
+        이 곡은 노래/동영상 전환을 껐어요 ·{' '}
+        <button type="button" onClick={() => set(false)}>
+          다시 켜기
+        </button>
+      </div>
+    );
+  }
+  if (!playingId || playingId === track.videoId) return null;
+  return (
+    <div className="np__version-note">
+      <button
+        type="button"
+        onClick={() => {
+          set(true);
+          toast('이 곡은 원래 영상으로만 틀게요', { actionLabel: '실행취소', action: () => set(false) });
+        }}
+      >
+        다른 곡이 나오나요?
+      </button>
+    </div>
+  );
+}
 
 export function NowPlaying() {
   const open = useUi((s) => s.nowPlayingOpen);
@@ -74,6 +105,7 @@ export function NowPlaying() {
                     동영상
                   </button>
                 </div>
+                <VersionNote track={t} />
               </div>
               <div className={`np__art ${mode === 'video' ? 'np__art--video' : ''}`}>
                 {mode === 'video' ? (

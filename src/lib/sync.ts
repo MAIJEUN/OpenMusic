@@ -116,7 +116,7 @@ export function useLibrarySync() {
     // 재생 설정·곡별 가사 설정이 바뀌면 같은 방식으로
     const unsubUi = useUi.subscribe((s, prev) => {
       if (applying || !useAuth.getState().token) return;
-      if (s.playbackAt === prev.playbackAt && s.lyricsAt === prev.lyricsAt) return;
+      if (s.playbackAt === prev.playbackAt && s.lyricsAt === prev.lyricsAt && s.versionOff === prev.versionOff) return;
       schedule();
     });
     // 음량 측정값은 모았다가 (이미 예약돼 있으면 그대로 둔다)

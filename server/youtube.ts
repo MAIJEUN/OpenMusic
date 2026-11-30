@@ -271,19 +271,35 @@ async function counterpart(videoId: string): Promise<Counterpart | null> {
   const cands = titleCandidates(title, artist);
   const found = await search(`${cands[cands.length - 1] ?? title} ${artist}`.trim(), want);
   const keys = normTitles(title, artist);
-  const artistKey = artist.toLowerCase();
+  const titleKey = norm(title);
+  const selfArtists = splitArtists(artist);
   const matches = found.tracks.filter((t) => {
     if (t.videoId === videoId) return false;
+    // 제목이 (꾸밈말을 뺀 뒤) 완전히 같아야 한다 — 'Love'와 'Love Story'는 다른 곡
     const ks = normTitles(t.title, artistNamesOf(t));
-    const titleOk = ks.some((k) => keys.some((key) => k === key || (k.length > 1 && key.length > 1 && (k.includes(key) || key.includes(k)))));
-    const names = artistNamesOf(t).toLowerCase();
-    const artistOk = !artistKey || names.includes(artistKey) || artistKey.includes(names.split(',')[0].trim());
-    // 노래는 뮤직비디오보다 길지 않다 (인트로·아웃트로가 붙는 쪽이 뮤직비디오)
-    const durOk = !selfDur || !t.duration || (want === 'song' ? t.duration <= selfDur + 5 : t.duration >= selfDur - 5);
-    return titleOk && artistOk && durOk;
+    const titleOk = ks.some((k) => keys.includes(k));
+    // 가수가 겹쳐야 한다. 뮤직비디오는 올린 채널이 가수 칸에 있을 때가 많아서 상대 제목에 가수 이름이 있으면 인정
+    const theirArtists = splitArtists(artistNamesOf(t));
+    const artistOk =
+      selfArtists.some((a) => theirArtists.some((b) => a === b || (Math.min(a.length, b.length) >= 2 && (a.includes(b) || b.includes(a))))) ||
+      theirArtists.some((b) => b.length >= 2 && titleKey.includes(b)) ||
+      selfArtists.some((a) => a.length >= 2 && norm(t.title).includes(a));
+    // 노래가 뮤직비디오보다 길지 않고, 뮤직비디오의 인트로·아웃트로는 길어야 몇 분
+    const extra = !selfDur || !t.duration ? 0 : want === 'song' ? selfDur - t.duration : t.duration - selfDur;
+    const durOk = extra >= -5 && extra <= 240;
+    // '동영상'은 공식 뮤직비디오여야 한다 — 가사 영상·커버·라이브·리믹스 등은 길이가 노래와 같아도 다른 영상.
+    // YouTube Music이 공식 뮤직비디오(OMV)로 표시한 영상이거나, 사용자 영상이면 제목에 공식 뮤직비디오 표시가 있어야 한다
+    const variantOk =
+      want === 'song' ||
+      (!VIDEO_VARIANT.test(t.title) && (t.musicVideoType === 'OMV' || OFFICIAL_VIDEO.test(t.title)));
+    return titleOk && artistOk && durOk && variantOk;
   });
   if (!matches.length) return null;
-  const best = matches.sort((a, b) => Math.abs((a.duration ?? 0) - (selfDur ?? 0)) - Math.abs((b.duration ?? 0) - (selfDur ?? 0)))[0];
+  // 공식 뮤직비디오 표시가 있는 영상을 먼저, 그다음 길이가 비슷한 순서
+  const official = (t: Track) => (want === 'video' ? (t.musicVideoType === 'OMV' ? 2 : 0) + (OFFICIAL_VIDEO.test(t.title) ? 1 : 0) : 0);
+  const best = matches.sort(
+    (a, b) => official(b) - official(a) || Math.abs((a.duration ?? 0) - (selfDur ?? 0)) - Math.abs((b.duration ?? 0) - (selfDur ?? 0)),
+  )[0];
   return {
     self: selfKind,
     selfDuration: selfDur,
@@ -292,7 +308,20 @@ async function counterpart(videoId: string): Promise<Counterpart | null> {
   };
 }
 
+/** 공식 뮤직비디오가 아닌 영상 (가사 영상·커버·라이브·리믹스·반복 재생 등) */
+const VIDEO_VARIANT =
+  /(siriusxm|session|acoustic|unplugged|concert|\btour\b|fancam|직캠|radio|라디오|interview|lyrics?|가사|歌詞|color\s*coded|cover|커버|カバー|翻唱|reaction|리액션|\blive\b|라이브|karaoke|노래방|instrumental|\binst\b|sped\s*up|slowed|nightcore|\b8d\b|1\s*hour|1시간|loop|piano|피아노|remix|fan\s*made|teaser|티저|dance\s*practice|안무|performance|무대|eng\s*sub|vietsub|español|subtitulad)/i;
+/** 공식 뮤직비디오 표시 */
+const OFFICIAL_VIDEO = /(official|\bm\/?v\b|뮤직비디오|music\s*video)/i;
+
 const artistNamesOf = (t: Track) => (t.artists ?? []).map((a) => a.name).join(', ');
+const norm = (s: string) => s.toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
+/** 'A, B & C feat. D' → 비교용 가수 이름들 (빈 이름은 빼서, 가수 정보가 없는 결과가 아무 곡과 맞지 않게) */
+const splitArtists = (s: string) =>
+  s
+    .split(/\s*(?:,|&|\bx\b|×|\bfeat\.?|\bft\.?|\bwith\b)\s*/i)
+    .map(norm)
+    .filter(Boolean);
 
 async function search(query: string, filter: SearchFilter): Promise<SearchResult> {
   if (filter === 'soundcloud') return { query, filter, tracks: await scSearch(query) };

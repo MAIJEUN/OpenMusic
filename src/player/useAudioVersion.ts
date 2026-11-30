@@ -3,7 +3,7 @@ import type { Counterpart, Track } from '../../shared/types';
 import { api } from '../lib/api';
 import { skipSegments } from '../lib/sponsorblock';
 import { setSourceResolver, usePlayer } from '../store/player';
-import { useUi } from '../store/ui';
+import { isVersionOff, useUi } from '../store/ui';
 
 /**
  * YouTube Music처럼 '노래'를 고르면 노래(음원) 버전, '동영상'을 고르면 뮤직비디오를 튼다.
@@ -44,6 +44,8 @@ async function withEstimatedSegments(selfId: string, cp: Counterpart | null): Pr
 }
 
 function fetchCounterpart(videoId: string): Promise<Counterpart | null> {
+  // 사용자가 '다른 곡이 나와요'로 전환을 끈 곡
+  if (isVersionOff(videoId)) return Promise.resolve(null);
   // SoundCloud·Spotify 곡은 노래/동영상 짝이 없다
   if (videoId.includes(':')) return Promise.resolve(null);
   if (cache.has(videoId)) return Promise.resolve(cache.get(videoId)!);
@@ -69,6 +71,7 @@ export { fetchCounterpart };
 
 /** 지금 설정(노래/동영상)에 맞는 영상 */
 function pick(track: Track, cp: Counterpart | null | undefined) {
+  if (isVersionOff(track.videoId)) return { videoId: track.videoId, duration: track.duration };
   const want = useUi.getState().npMode === 'song' ? 'song' : 'video';
   if (cp && cp.self !== want && cp.other.kind === want) return { videoId: cp.other.videoId, duration: cp.other.duration };
   return { videoId: track.videoId, duration: track.duration };
@@ -108,6 +111,14 @@ export function useAudioVersion() {
       if (id !== running) return;
       const now = usePlayer.getState();
       if (now.queue[now.index]?.uid !== item.uid || !now.playingId) return;
+      // 전환을 끈 곡인데 다른 버전을 틀고 있으면 원래 영상으로 (같은 부분부터)
+      if (isVersionOff(item.track.videoId)) {
+        if (now.playingId !== item.track.videoId) {
+          const was = cache.get(item.track.videoId);
+          now.switchSource(item.track.videoId, item.track.duration, was ? (t) => mapTime(was, t, false) : undefined);
+        }
+        return;
+      }
       const target = pick(item.track, cp);
       if (target.videoId === now.playingId || !cp) return;
       // 지금 재생 위치를 새 영상의 같은 부분으로 옮긴다.
@@ -131,7 +142,7 @@ export function useAudioVersion() {
       hadPlaying = !!s.playingId;
     });
     const unsubUi = useUi.subscribe((s, prev) => {
-      if (s.npMode !== prev.npMode) void sync();
+      if (s.npMode !== prev.npMode || s.versionOff !== prev.versionOff) void sync();
     });
     void sync();
     return () => {
