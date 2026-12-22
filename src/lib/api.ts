@@ -72,10 +72,10 @@ export const authApi = {
 
 /** 같은 요청을 짧은 시간 동안 재사용하는 클라이언트 캐시 */
 const memo = new Map<string, { at: number; promise: Promise<unknown> }>();
-function cachedGet<T>(path: string, ttlMs = 5 * 60_000): Promise<T> {
+function cachedGet<T>(path: string, ttlMs = 5 * 60_000, load: () => Promise<T> = () => get<T>(path)): Promise<T> {
   const hit = memo.get(path);
   if (hit && Date.now() - hit.at < ttlMs) return hit.promise as Promise<T>;
-  const promise = get<T>(path).catch((err) => {
+  const promise = load().catch((err) => {
     memo.delete(path);
     throw err;
   });
@@ -86,16 +86,34 @@ function cachedGet<T>(path: string, ttlMs = 5 * 60_000): Promise<T> {
 
 const enc = encodeURIComponent;
 
+/** 재생목록을 원본에서 받은 시각 (서버가 알려 준 나이로 계산) */
+const fetchedAt = new WeakMap<CollectionDetail, number>();
+/** 원본에서 방금 받은 목록인지. 그러면 원본이 바뀌었는지 다시 확인하지 않아도 된다 */
+export const isJustFetched = (d: CollectionDetail) => Date.now() - (fetchedAt.get(d) ?? 0) < 15_000;
+
+async function getPlaylist(id: string, fresh = false): Promise<CollectionDetail> {
+  const { age, ...detail } = await get<CollectionDetail & { age?: number }>(`/playlist/${enc(id)}${fresh ? '?fresh=1' : ''}`);
+  if (typeof age === 'number') fetchedAt.set(detail, Date.now() - age * 1000);
+  return detail;
+}
+
 export const api = {
   config: () => cachedGet<ServerConfig>('/config', Infinity),
-  playlist: (id: string) => cachedGet<CollectionDetail>(`/playlist/${enc(id)}`),
+  playlist: (id: string) => cachedGet<CollectionDetail>(`/playlist/${enc(id)}`, undefined, () => getPlaylist(id)),
   /** 캐시 없이 원본 재생목록을 새로 받는다 (받은 결과는 일반 요청 캐시에도 넣어 둔다) */
   playlistFresh: async (id: string) => {
-    const detail = await get<CollectionDetail>(`/playlist/${enc(id)}?fresh=1`);
+    const detail = await getPlaylist(id, true);
     memo.set(`/playlist/${enc(id)}`, { at: Date.now(), promise: Promise.resolve(detail) });
     return detail;
   },
-  continuation: (token: string) => cachedGet<ContinuationPage>(`/continuation?token=${enc(token)}`),
+  /** fresh: 캐시 없이. 첫 페이지만 새로 받고 나머지를 예전 것으로 쓰면 경계에서 곡이 빠지거나 겹칠 수 있다 */
+  continuation: async (token: string, fresh = false): Promise<ContinuationPage> => {
+    const path = `/continuation?token=${enc(token)}`;
+    if (!fresh) return cachedGet<ContinuationPage>(path);
+    const page = await get<ContinuationPage>(`${path}&fresh=1`);
+    memo.set(path, { at: Date.now(), promise: Promise.resolve(page) });
+    return page;
+  },
   album: (id: string) => cachedGet<CollectionDetail>(`/album/${enc(id)}`),
   upNext: (videoId?: string, list?: string) =>
     cachedGet<UpNext>(`/upnext?${videoId ? `v=${enc(videoId)}` : ''}${list ? `&list=${enc(list)}` : ''}`),
@@ -135,7 +153,6 @@ export const api = {
   },
 };
 
-/** 재생목록 전체 트랙을 불러온다 (이어받기 토큰을 끝까지 따라감) */
 /** 이어받기 중간에 실패하면 그때까지 받은 곡과 다시 시작할 토큰을 담아 던진다 */
 export class PartialLoadError extends Error {
   constructor(
@@ -150,11 +167,11 @@ export class PartialLoadError extends Error {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** 이어받기 한 페이지: 서버가 잠깐 실패하는 경우가 있어 간격을 늘려 가며 다시 시도한다 */
-async function continuationWithRetry(token: string) {
+async function continuationWithRetry(token: string, fresh: boolean) {
   let last: unknown;
   for (let attempt = 0; attempt < 4; attempt++) {
     try {
-      return await api.continuation(token);
+      return await api.continuation(token, fresh);
     } catch (err) {
       last = err;
       await sleep(700 * 2 ** attempt);
@@ -163,7 +180,10 @@ async function continuationWithRetry(token: string) {
   throw last;
 }
 
-/** 재생목록 전체 트랙을 불러온다 (이어받기 토큰을 끝까지 따라감). from으로 중간부터 이어서 받을 수 있다 */
+/**
+ * 재생목록 전체 트랙을 불러온다 (이어받기 토큰을 끝까지 따라감). from으로 중간부터 이어서 받을 수 있다.
+ * detail이 원본에서 방금 받은 것이면 나머지도 캐시 없이 받는다
+ */
 export async function loadAllTracks(
   detail: CollectionDetail,
   onPage?: (tracks: CollectionDetail['tracks']) => void,
@@ -172,10 +192,11 @@ export async function loadAllTracks(
   const tracks = [...(from?.tracks ?? detail.tracks)];
   let token = from?.token ?? detail.continuation;
   let guard = 0;
+  const fresh = isJustFetched(detail);
   while (token && guard++ < 200) {
     let page;
     try {
-      page = await continuationWithRetry(token);
+      page = await continuationWithRetry(token, fresh);
     } catch (err) {
       throw new PartialLoadError((err as Error).message, tracks.slice(), token);
     }

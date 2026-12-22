@@ -5,6 +5,7 @@
  * (임베드 페이지는 재생목록의 앞 100곡까지만 보여준다)
  */
 import type { CollectionDetail, Track } from '../shared/types.js';
+import { fetchWithTimeout } from './http.js';
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
 
@@ -21,13 +22,13 @@ export async function spotifyCollection(id: string): Promise<CollectionDetail> {
   let [, kind, spId] = id.split(':');
   if (kind === 'link') {
     // spotify.link 짧은 주소 → open.spotify.com/…
-    const r = await fetch(`https://spotify.link/${spId}`, { redirect: 'manual', headers: { 'User-Agent': UA } });
+    const r = await fetchWithTimeout(`https://spotify.link/${spId}`, { redirect: 'manual', headers: { 'User-Agent': UA } });
     const m = /open\.spotify\.com\/(?:[\w-]+\/)?(playlist|album|track)\/([A-Za-z0-9]{10,})/.exec(r.headers.get('location') ?? (await r.text()));
     if (!m) throw new Error('Spotify 짧은 주소를 열지 못했습니다.');
     [, kind, spId] = m;
   }
   if (!['playlist', 'album', 'track'].includes(kind) || !spId) throw new Error('지원하지 않는 Spotify 주소입니다.');
-  const res = await fetch(`https://open.spotify.com/embed/${kind}/${spId}`, { headers: { 'User-Agent': UA } });
+  const res = await fetchWithTimeout(`https://open.spotify.com/embed/${kind}/${spId}`, { headers: { 'User-Agent': UA } });
   if (!res.ok) throw new Error(`Spotify에서 불러오지 못했습니다 (${res.status})`);
   const html = await res.text();
   const m = /<script id="__NEXT_DATA__" type="application\/json">([\s\S]*?)<\/script>/.exec(html);

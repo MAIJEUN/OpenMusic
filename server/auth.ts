@@ -9,6 +9,7 @@
  *   동시에 여러 기기에서 저장할 때 덮어쓰지 않도록 버전(rev)이 맞을 때만 저장한다.
  */
 import type { AuthUser, SyncDoc } from '../shared/types.js';
+import { fetchWithTimeout } from './http.js';
 
 /** 사용자 데이터를 둘 키-값 저장소 */
 export interface UserStore {
@@ -55,7 +56,7 @@ let jwks: { keys: Jwk[]; expires: number } | null = null;
 
 async function googleKeys(force = false): Promise<Jwk[]> {
   if (!force && jwks && jwks.expires > Date.now()) return jwks.keys;
-  const res = await fetch('https://www.googleapis.com/oauth2/v3/certs');
+  const res = await fetchWithTimeout('https://www.googleapis.com/oauth2/v3/certs');
   if (!res.ok) throw new Error('Google 공개키를 받지 못했습니다.');
   const maxAge = Number(/max-age=(\d+)/.exec(res.headers.get('Cache-Control') ?? '')?.[1] ?? 3600);
   const body = (await res.json()) as { keys: Jwk[] };

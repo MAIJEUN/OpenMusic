@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { MdAdd, MdClose } from 'react-icons/md';
 import { useNavigate } from 'react-router-dom';
 import { parseLink, targetToPath } from '../../shared/links';
@@ -15,23 +15,38 @@ import { LoginPanel } from './Account';
 import { IconButton } from './IconButton';
 
 function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  const ref = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+  // 브라우저의 <dialog>를 쓰면 초점이 창 밖으로 나가지 않고, 닫으면 창을 연 버튼으로 돌아가며, 안드로이드 뒤로 가기로도 닫힌다
+  useLayoutEffect(() => {
+    const el = ref.current;
+    el?.showModal();
+    return () => el?.close();
+  }, []);
   return (
-    <div className="modal-backdrop" onMouseDown={onClose}>
-      <div className="modal" role="dialog" aria-modal aria-label={title} onMouseDown={(e) => e.stopPropagation()}>
+    <dialog
+      ref={ref}
+      className="modal"
+      aria-labelledby={titleId}
+      onCancel={(e) => {
+        e.preventDefault();
+        onClose();
+      }}
+      // 브라우저가 직접 닫은 경우
+      onClose={() => !ref.current?.open && onClose()}
+      // 창 바깥(어두운 배경)을 누르면 닫기
+      onMouseDown={(e) => e.target === e.currentTarget && onClose()}
+    >
+      <div className="modal__inner">
         <div className="modal__header">
-          <h2>{title}</h2>
+          <h1 id={titleId}>{title}</h1>
           <IconButton label="닫기" onClick={onClose}>
             <MdClose />
           </IconButton>
         </div>
         {children}
       </div>
-    </div>
+    </dialog>
   );
 }
 
@@ -330,7 +345,6 @@ function Switch({ checked, onChange, label }: { checked: boolean; onChange: (v: 
   );
 }
 
-/** 재생 설정: 크로스페이드, 노래가 아닌 구간 건너뛰기, 곡 끝 무음 건너뛰기 */
 const NORMALIZE_OPTIONS: { id: NormalizeMode; label: string }[] = [
   { id: 'off', label: '끄기' },
   { id: 'normal', label: '보통' },
@@ -399,6 +413,7 @@ function NormalizeStatus({ mode, spectrumOn }: { mode: NormalizeMode; spectrumOn
   );
 }
 
+/** 재생 설정: 볼륨 균형 조정, 크로스페이드, 노래가 아닌 구간 건너뛰기, 곡 끝 무음 건너뛰기 */
 function PlaybackSettingsForm() {
   const playback = useUi((s) => s.playback);
   const set = useUi((s) => s.setPlayback);
@@ -410,17 +425,16 @@ function PlaybackSettingsForm() {
         <div className="settings__text">
           <div className="settings__title">볼륨 균형 조정</div>
           <div className="settings__desc">
-            보통 음량의 곡은 그대로 두고, 유난히 조용한 곡은 키우고 유난히 큰 곡(주로 SoundCloud)은 줄여서 맞춥니다. 웹 플레이어는 100보다 크게 틀 수 없어서, 조용한 곡은 볼륨을 100보다 낮게 둔 만큼만 키울 수 있어요. &lsquo;강하게&rsquo;는 조용한 곡을 더 많이(최대 12dB) 키웁니다. 실시간 스펙트럼을 켜 두면 듣는 곡의 실제 음량을 재서(튀는 구간에 휘둘리지 않는 중간값) 다음부터 더 정확하게 맞춥니다.
+            유난히 조용한 곡은 키우고 유난히 큰 곡은 줄여요. 보통 음량인 곡은 그대로 둡니다.
           </div>
         </div>
       </div>
-      <div className="segmented" role="radiogroup" aria-label="볼륨 균형 조정">
+      <div className="segmented" role="group" aria-label="볼륨 균형 조정">
         {NORMALIZE_OPTIONS.map((o) => (
           <button
             key={o.id}
             type="button"
-            role="radio"
-            aria-checked={mode === o.id}
+            aria-pressed={mode === o.id}
             className={`segmented__item ${mode === o.id ? 'segmented__item--on' : ''}`}
             onClick={() => set({ normalize: o.id })}
           >
@@ -428,7 +442,14 @@ function PlaybackSettingsForm() {
           </button>
         ))}
       </div>
-      <NormalizeStatus mode={mode} spectrumOn={spectrumOn} />
+      <details className="settings__more">
+        <summary>자세히 · 지금 곡의 음량</summary>
+        <NormalizeStatus mode={mode} spectrumOn={spectrumOn} />
+        <ul>
+          <li>조용한 곡은 볼륨을 100보다 낮게 둔 만큼만 키울 수 있어요. &lsquo;강하게&rsquo;는 최대 12dB까지 키웁니다.</li>
+          <li>실시간 스펙트럼을 켜 두면 듣는 곡의 실제 음량을 재서 다음부터 더 정확하게 맞춰요.</li>
+        </ul>
+      </details>
 
       <div className="settings__row">
         <div className="settings__text">
@@ -453,7 +474,7 @@ function PlaybackSettingsForm() {
         <div className="settings__text">
           <div className="settings__title">노래가 아닌 구간 건너뛰기</div>
           <div className="settings__desc">
-            뮤직비디오의 인트로·아웃트로·영상 끝 엔딩 화면처럼 노래가 아닌 부분을 건너뜁니다. (SponsorBlock 공개 데이터, 등록된 곡만)
+            뮤직비디오의 인트로·아웃트로처럼 노래가 아닌 부분을 건너뜁니다. SponsorBlock에 등록된 곡만 돼요.
           </div>
         </div>
         <Switch checked={playback.skipNonMusic} onChange={(v) => set({ skipNonMusic: v })} label="노래가 아닌 구간 건너뛰기" />
@@ -463,8 +484,8 @@ function PlaybackSettingsForm() {
         <div className="settings__text">
           <div className="settings__title">곡 끝 무음 건너뛰기</div>
           <div className="settings__desc">
-            곡 후반에 소리 없는 구간이 정한 시간 이상 이어지면 다음 곡으로 넘어갑니다.{' '}
-            {spectrumOn ? '(실시간 스펙트럼 켜짐 · 동작 중)' : '실시간 스펙트럼(재생 바의 파형 버튼)이 켜져 있을 때만 동작해요.'}
+            곡 후반에 무음이 이어지면 다음 곡으로 넘어갑니다.{' '}
+            {spectrumOn ? '지금 동작 중이에요.' : '재생 바의 파형 버튼(실시간 스펙트럼)을 켜야 동작해요.'}
           </div>
         </div>
         <Switch checked={playback.skipSilence} onChange={(v) => set({ skipSilence: v })} label="곡 끝 무음 건너뛰기" />
@@ -505,7 +526,7 @@ export function Dialogs() {
       return (
         <Modal title="재생목록 링크 열기" onClose={close}>
           <p className="modal__desc">
-            YouTube Music 재생목록이나 앨범 링크를 붙여넣으세요. 연 재생목록은 사이드바에 등록됩니다. YouTube, Spotify(재생목록·앨범·곡), SoundCloud(곡·재생목록·아티스트) 링크도 사용할 수 있어요.
+            YouTube Music·YouTube·Spotify·SoundCloud의 재생목록, 앨범, 곡 링크를 붙여넣으세요. 연 재생목록은 사이드바에 등록돼요.
           </p>
           <LinkForm autoFocus onDone={close} />
         </Modal>

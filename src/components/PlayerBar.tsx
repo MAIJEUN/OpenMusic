@@ -23,7 +23,7 @@ import { spectrum } from '../player/spectrum';
 import { useSpectrumState } from '../player/useSpectrum';
 import { onTrackGainChange, trackGain } from '../player/trackGain';
 import { toast, useUi } from '../store/ui';
-import { useLibrary } from '../store/library';
+import { isLikedIn, useLibrary } from '../store/library';
 import { IconButton } from './IconButton';
 import { toggleLikeWithToast } from './menus';
 import { SpectrumBackground } from './SpectrumBackground';
@@ -166,7 +166,7 @@ export function ShuffleButton({ size }: { size?: 'sm' | 'md' | 'lg' }) {
 /** 지금 곡 하트(좋아요) 버튼 */
 export function CurrentHeart() {
   const track = usePlayer((s) => s.queue[s.index]?.track);
-  const liked = useLibrary((s) => !!track && s.liked.some((t) => t.videoId === track.videoId));
+  const liked = useLibrary((s) => !!track && isLikedIn(s.liked, track.videoId));
   if (!track) return null;
   return (
     <IconButton

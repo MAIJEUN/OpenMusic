@@ -32,12 +32,17 @@ export function useSmartTransitions() {
       skipped = new Set();
       if (!sameTrack) transitioned = false;
       silenceSince = 0;
-      if (item && settings().skipNonMusic) {
-        const id = key;
-        skipSegments(s.playingId ?? item.track.videoId).then((list) => {
-          if (uid === id) segments = list;
-        });
-      }
+      loadSegments();
+    };
+
+    const loadSegments = () => {
+      const s = usePlayer.getState();
+      const item = s.queue[s.index];
+      if (!item || !settings().skipNonMusic) return;
+      const id = uid;
+      void skipSegments(s.playingId ?? item.track.videoId).then((list) => {
+        if (uid === id) segments = list;
+      });
     };
 
     const tailSegment = (dur: number) => segments.find((seg) => seg.end >= dur - 1.5 && seg.start > 10);
@@ -94,6 +99,10 @@ export function useSmartTransitions() {
 
     onTrack();
     const unsubPlayer = usePlayer.subscribe(evaluate);
+    // 듣는 중에 '노래가 아닌 구간 건너뛰기'를 켜면 지금 곡부터 적용
+    const unsubUi = useUi.subscribe((s, prev) => {
+      if (s.playback.skipNonMusic && !prev.playback.skipNonMusic) loadSegments();
+    });
 
     // 무음 감지 (실시간 스펙트럼이 켜져 있을 때만 프레임 데이터가 들어온다)
     const unsubFrames = spectrum.onFrame((freq) => {
@@ -134,6 +143,7 @@ export function useSmartTransitions() {
 
     return () => {
       unsubPlayer();
+      unsubUi();
       unsubFrames();
     };
   }, []);

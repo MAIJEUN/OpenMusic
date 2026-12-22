@@ -47,7 +47,7 @@ export function SortableList({ ids, onMove, children }: { ids: string[]; onMove:
 
 /** 줄 어디를 잡아도 끌 수 있는 항목. 끌고 난 직후의 클릭은 무시한다 */
 export function SortableItem({ id, children, className = '' }: { id: string; children: ReactNode; className?: string }) {
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id });
+  const { listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id });
   return (
     <div
       ref={setNodeRef}
@@ -65,7 +65,6 @@ export function SortableItem({ id, children, className = '' }: { id: string; chi
           e.preventDefault();
         }
       }}
-      {...attributes}
       {...listeners}
       role="listitem"
     >

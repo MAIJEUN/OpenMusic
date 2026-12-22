@@ -13,6 +13,10 @@ interface Props {
   alt?: string;
 }
 
+/** YouTube는 그 크기의 썸네일이 없으면 오류 대신 회색 120×90 그림을 보낸다 */
+const isMissingYouTubeThumb = (url: string, img: HTMLImageElement) =>
+  /\.ytimg\.com\//.test(url) && !/\/default\./.test(url) && img.naturalWidth === 120 && img.naturalHeight === 90;
+
 export function Thumb({ src, size, videoId, round, className, alt = '' }: Props) {
   const dpr = typeof window !== 'undefined' ? Math.min(2, window.devicePixelRatio || 1) : 1;
   const candidates = [
@@ -28,7 +32,15 @@ export function Thumb({ src, size, videoId, round, className, alt = '' }: Props)
   return (
     <div className={`thumb ${round ? 'thumb--round' : ''} ${className ?? ''}`}>
       {url ? (
-        <img src={url} alt={alt} loading="lazy" draggable={false} onError={() => setAttempt((a) => a + 1)} />
+        <img
+          src={url}
+          alt={alt}
+          loading="lazy"
+          decoding="async"
+          draggable={false}
+          onError={() => setAttempt((a) => a + 1)}
+          onLoad={(e) => isMissingYouTubeThumb(url, e.currentTarget) && attempt < candidates.length - 1 && setAttempt((a) => a + 1)}
+        />
       ) : (
         <div className="thumb__placeholder">
           <MdMusicNote />

@@ -23,13 +23,13 @@ export function HomePage() {
       <section className="home__section">
         <h2 className="section-title">내 재생목록</h2>
         <div className="grid">
-          <div className="media-card new-card" onClick={() => setDialog({ type: 'newPlaylist' })}>
-            <div className="media-card__art new-card__art">
+          <button type="button" className="media-card new-card" onClick={() => setDialog({ type: 'newPlaylist' })}>
+            <span className="media-card__art new-card__art">
               <MdAdd />
-            </div>
-            <div className="media-card__title">새 재생목록</div>
-            <div className="media-card__subtitle">직접 곡을 모아 만들기</div>
-          </div>
+            </span>
+            <span className="media-card__title">새 재생목록</span>
+            <span className="media-card__subtitle">직접 곡을 모아 만들기</span>
+          </button>
           <PlaylistCard collection={likedInfo(liked)} />
           {playlists.map((p) => (
             <PlaylistCard key={p.id} collection={localInfo(p)} />

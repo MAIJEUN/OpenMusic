@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type MouseEvent } from 'react';
-import { MdLogout, MdSync } from 'react-icons/md';
+import { MdLogout, MdPersonOutline, MdSync } from 'react-icons/md';
 import type { ServerConfig } from '../../shared/types';
 import { api, authApi } from '../lib/api';
 import { syncNow } from '../lib/sync';
@@ -27,11 +27,12 @@ function loadGis(): Promise<GoogleId> {
       const s = document.createElement('script');
       s.src = 'https://accounts.google.com/gsi/client';
       s.async = true;
-      s.onload = () => (window.google?.accounts?.id ? resolve(window.google.accounts.id) : reject(new Error('Google 로그인을 불러오지 못했습니다.')));
-      s.onerror = () => {
+      const fail = () => {
         gisPromise = null;
         reject(new Error('Google 로그인을 불러오지 못했습니다.'));
       };
+      s.onload = () => (window.google?.accounts?.id ? resolve(window.google.accounts.id) : fail());
+      s.onerror = fail;
       document.head.appendChild(s);
     });
   }
@@ -133,8 +134,9 @@ export function AccountButton() {
 
   if (!user) {
     return (
-      <button type="button" className="btn btn--outline account-login" onClick={() => setDialog({ type: 'login' })}>
-        로그인
+      <button type="button" className="btn btn--outline account-login" aria-label="로그인" onClick={() => setDialog({ type: 'login' })}>
+        <MdPersonOutline className="account-login__icon" />
+        <span className="account-login__label">로그인</span>
       </button>
     );
   }

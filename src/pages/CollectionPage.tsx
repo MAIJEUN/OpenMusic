@@ -8,13 +8,12 @@ import { askCopyLinked, collectionMenuItems, openMenuFromEvent } from '../compon
 import { ErrorView, Loading } from '../components/PageState';
 import { Thumb } from '../components/Thumb';
 import { TrackList } from '../components/TrackRow';
-import { useAsync } from '../hooks/useAsync';
-import { api, loadAllTracks, PartialLoadError } from '../lib/api';
+import { api, isJustFetched, loadAllTracks, PartialLoadError } from '../lib/api';
 import { formatTotal } from '../lib/format';
 import { LIKED_ID, isLocalId, useLibrary, type CollectionInfo } from '../store/library';
 import { LikedPage, LocalPlaylistPage } from './MyPlaylistPage';
 import { player, usePlayer } from '../store/player';
-import { applyLatest } from '../player/usePlaylistSync';
+import { applyLatest, fillQueueLater } from '../player/usePlaylistSync';
 import { toast, type LinkedEdit } from '../store/ui';
 
 export function PlaylistRoute() {
@@ -47,98 +46,124 @@ async function fetchCollection(kind: 'playlist' | 'album' | 'radio', id: string)
   };
 }
 
-/** 화면에 보이는 목록이 같은지 (곡 순서·제목·썸네일) */
-const sameDetail = (a: CollectionDetail, b: CollectionDetail) =>
-  a.title === b.title &&
-  a.thumbnail === b.thumbnail &&
-  a.tracks.length === b.tracks.length &&
-  a.tracks.every((t, i) => t.videoId === b.tracks[i].videoId && t.title === b.tracks[i].title);
+/** 화면에 보이는 곡 목록이 같은지 (순서·제목·썸네일) */
+const sameTracks = (a: Track[], b: Track[]) =>
+  a.length === b.length && a.every((t, i) => t.videoId === b[i].videoId && t.title === b[i].title && t.thumbnail === b[i].thumbnail);
+
+/** 끝까지 받은 목록. 다시 들어왔을 때(뒤로 가기 등) 기다리지 않고 바로 보여준다 */
+interface FullList {
+  detail: CollectionDetail;
+  tracks: Track[];
+}
+const fullLists = new Map<string, FullList>();
+function keepFull(id: string, list: FullList) {
+  fullLists.delete(id);
+  fullLists.set(id, list);
+  if (fullLists.size > 10) fullLists.delete(fullLists.keys().next().value as string);
+}
+
+const pathOf = (d: CollectionDetail) => (d.kind === 'album' ? `/browse/${d.id}` : `/playlist?list=${encodeURIComponent(d.id)}`);
 
 function RemoteCollection({ kind, id }: { kind: 'playlist' | 'album' | 'radio'; id: string }) {
-  const { loading, data: cachedData, error, reload } = useAsync(() => fetchCollection(kind, id), [kind, id]);
-  // 캐시된 목록을 먼저 보여주고, 원본을 새로 받아 바뀌었으면 바꿔 보여준다 (원본 재생목록의 추가·삭제·순서 변경 반영)
-  const [fresh, setFresh] = useState<CollectionDetail | null>(null);
-  const data = fresh ?? cachedData;
-  const path = `/playlist?list=${encodeURIComponent(cachedData?.id ?? id)}`;
-  useEffect(() => {
-    if (!cachedData || kind !== 'playlist') return;
-    let alive = true;
-    api
-      .playlistFresh(id)
-      .then((d) => {
-        if (!alive) return;
-        // 한 페이지로 끝나는 목록이 그대로면 화면은 그대로 두고 대기열만 확인
-        if (!d.continuation && !cachedData.continuation && sameDetail(d, cachedData)) applyLatest(path, d.tracks);
-        else setFresh(d);
-      })
-      .catch(() => {});
-    return () => {
-      alive = false;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cachedData]);
-  const [tracks, setTracks] = useState<Track[] | null>(null);
-  const [complete, setComplete] = useState(false);
-  const fullRef = useRef<Promise<Track[]> | null>(null);
-
-  // 이어받기 토큰이 있으면 나머지 트랙을 백그라운드로 불러온다
-  const [failed, setFailed] = useState<{ tracks: Track[]; token: string } | null>(null);
+  const [kept] = useState(() => fullLists.get(id));
+  const [detail, setDetail] = useState<CollectionDetail | null>(kept?.detail ?? null);
+  const [tracks, setTracks] = useState<Track[]>(kept?.tracks ?? []);
+  const [complete, setComplete] = useState(!!kept);
+  const [error, setError] = useState<string | null>(null);
+  /** 이어받기가 중간에 끊긴 곳 */
+  const [failed, setFailed] = useState<{ detail: CollectionDetail; tracks: Track[]; token: string } | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const fullRef = useRef<Promise<Track[]>>(Promise.resolve(tracks));
+
   useEffect(() => {
-    if (!data) return;
-    const resumeFrom = attempt > 0 ? failed ?? undefined : undefined;
-    if (!resumeFrom) setTracks(data.tracks);
-    setFailed(null);
-    setComplete(!data.continuation);
-    // 새로 받은 원본 목록이면 전체를 받은 뒤 재생 중인 대기열에도 반영
-    const isFresh = data === fresh;
-    if (!data.continuation) {
-      fullRef.current = Promise.resolve(data.tracks);
-      if (isFresh) applyLatest(path, data.tracks);
-      return;
-    }
     let alive = true;
-    fullRef.current = loadAllTracks(data, (t) => alive && setTracks(t), resumeFrom)
-      .then((all) => {
-        if (alive) setComplete(true);
-        if (alive && isFresh && !resumeFrom) applyLatest(path, all);
-        return all;
-      })
-      .catch((err) => {
-        // 중간에 끊기면 그때까지 받은 곡은 그대로 두고, 나머지를 다시 불러올 수 있게 한다
-        const partial = err instanceof PartialLoadError ? err : null;
-        if (alive) {
-          if (partial) setFailed({ tracks: partial.tracks, token: partial.token });
+    const show = (fn: () => void) => alive && fn();
+
+    /** 첫 페이지. 서버에 저장돼 있던 것이면 먼저 보여주고 원본을 새로 받는다 (원본 재생목록의 추가·삭제·순서 변경 반영) */
+    const firstPage = async (): Promise<CollectionDetail> => {
+      let d = kept?.detail;
+      if (!d) {
+        const first = await fetchCollection(kind, id);
+        d = first;
+        show(() => {
+          setDetail(first);
+          setTracks(first.tracks);
+        });
+      }
+      if (kind !== 'playlist' || isJustFetched(d)) return d;
+      const old = d;
+      return api.playlistFresh(id).catch(() => old);
+    };
+
+    const load = async (): Promise<Track[]> => {
+      let d: CollectionDetail;
+      try {
+        d = failed?.detail ?? (await firstPage());
+      } catch (err) {
+        show(() => setError((err as Error).message));
+        return [];
+      }
+      // 전에 다 받아 둔 목록이고 새로 받은 것도 없으면 할 일이 없다
+      if (kept && d === kept.detail) return kept.tracks;
+      const fresh = isJustFetched(d);
+      show(() => setDetail(d));
+      try {
+        // 받는 동안 이미 보여주던 목록보다 짧아지면 보던 위치를 잃으므로, 더 길어질 때만 바꾼다
+        const all = await loadAllTracks(d, (t) => show(() => setTracks((prev) => (t.length > prev.length ? t : prev))), failed ?? undefined);
+        keepFull(id, { detail: d, tracks: all });
+        show(() => {
+          setTracks((prev) => (sameTracks(prev, all) ? prev : all));
           setComplete(true);
-          toast(`일부 곡을 불러오지 못했습니다 (${partial?.tracks.length ?? data.tracks.length}곡까지). ${(err as Error).message}`);
-        }
-        return partial?.tracks ?? data.tracks;
-      });
+        });
+        // 재생 중인 대기열에도 반영
+        if (alive && fresh) applyLatest(pathOf(d), all);
+        return all;
+      } catch (err) {
+        // 중간에 끊기면 그때까지 받은 곡은 그대로 두고, 나머지를 다시 불러올 수 있게 한다
+        if (kept) return kept.tracks;
+        const partial = err instanceof PartialLoadError ? err : null;
+        const got = partial?.tracks ?? d.tracks;
+        show(() => {
+          if (partial) setFailed({ detail: d, tracks: partial.tracks, token: partial.token });
+          setTracks(got);
+          setComplete(true);
+          toast(`일부 곡을 불러오지 못했습니다 (${got.length}곡까지). ${(err as Error).message}`);
+        });
+        return got;
+      }
+    };
+
+    setError(null);
+    setFailed(null);
+    if (!kept) setComplete(false);
+    const loading = load();
+    fullRef.current = kept ? Promise.resolve(kept.tracks) : loading;
     return () => {
       alive = false;
     };
+    // 다시 시도할 때만 새로 (id가 바뀌면 컴포넌트가 새로 만들어진다)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [data, attempt]);
+  }, [attempt]);
 
   // 연 재생목록/앨범은 사이드바에 자동 등록 (이미 있으면 제목·썸네일 갱신)
   useEffect(() => {
-    if (!data || data.kind === 'radio') return;
-    const info = toCollectionInfo(data);
-    useLibrary.getState().register({ ...info, kind: data.kind === 'album' ? 'album' : 'playlist' });
-  }, [data]);
+    if (!detail || detail.kind === 'radio') return;
+    useLibrary.getState().register({ ...toCollectionInfo(detail), kind: detail.kind === 'album' ? 'album' : 'playlist' });
+  }, [detail]);
 
-  if (loading) return <Loading />;
-  if (error || !data) return <ErrorView message={error} onRetry={reload} />;
+  const retry = () => setAttempt((n) => n + 1);
+  if (error) return <ErrorView message={error} onRetry={retry} />;
+  if (!detail) return <Loading />;
 
   return (
     <CollectionView
-      detail={data}
-      tracks={tracks ?? data.tracks}
+      detail={detail}
+      tracks={tracks}
       complete={complete}
-      getAllTracks={() => fullRef.current ?? Promise.resolve(tracks ?? data.tracks)}
-      path={data.kind === 'album' ? `/browse/${data.id}` : `/playlist?list=${encodeURIComponent(data.id)}`}
-      registrable={data.kind !== 'radio'}
-      onResume={failed ? () => setAttempt((n) => n + 1) : undefined}
+      getAllTracks={() => fullRef.current}
+      path={pathOf(detail)}
+      registrable={detail.kind !== 'radio'}
+      onResume={failed ? retry : undefined}
     />
   );
 }
@@ -173,18 +198,15 @@ function CollectionView({ detail, tracks, complete, getAllTracks, path, registra
   const source = { title: detail.title, path };
   const collection = toCollectionInfo(detail);
 
-  const playAll = async (shuffle = false) => {
-    if (!shuffle && isSourceHere) return player().togglePlay();
-    const all = complete ? tracks : await getAllTracks();
-    if (!all.length) return toast('재생할 수 있는 곡이 없습니다');
-    // 셔플 버튼은 셔플을 켜고 무작위 곡부터, 재생 버튼은 셔플이 켜져 있어도 첫 곡부터 (그 뒤 곡들만 섞임)
-    player().playTracks(all, 0, source, shuffle ? { shuffle: true, randomStart: true } : {});
+  /** 지금까지 받은 곡으로 바로 재생을 시작하고, 나머지는 받는 대로 대기열에 채운다 */
+  const start = (index: number, opts?: { shuffle?: boolean; randomStart?: boolean }) => {
+    player().playTracks(tracks, index, source, opts);
+    if (!complete) fillQueueLater(path, getAllTracks());
   };
-
-  const playIndex = async (i: number) => {
-    // 화면의 목록은 전체 목록의 앞부분이므로 인덱스가 그대로 유지된다
-    const all = complete ? tracks : await getAllTracks();
-    player().playTracks(all, i, source);
+  const playAll = (shuffle = false) => {
+    if (!shuffle && isSourceHere) return player().togglePlay();
+    // 셔플 버튼은 셔플을 켜고 무작위 곡부터, 재생 버튼은 셔플이 켜져 있어도 첫 곡부터 (그 뒤 곡들만 섞임)
+    start(0, shuffle ? { shuffle: true, randomStart: true } : {});
   };
 
   const menu = (e: MouseEvent) => openMenuFromEvent(e, collectionMenuItems(collection, getAllTracks));
@@ -248,7 +270,7 @@ function CollectionView({ detail, tracks, complete, getAllTracks, path, registra
 
         <div className="collection__body">
           {tracks.length ? (
-            <TrackList tracks={tracks} numbered={isAlbum} showAlbum={!isAlbum} onPlayIndex={playIndex} onLinkedEdit={askEdit} onMove={onMove} />
+            <TrackList tracks={tracks} numbered={isAlbum} showAlbum={!isAlbum} onPlayIndex={start} onLinkedEdit={askEdit} onMove={onMove} />
           ) : (
             <div className="panel-empty">이 재생목록에 재생 가능한 곡이 없습니다</div>
           )}

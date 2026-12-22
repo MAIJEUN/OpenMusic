@@ -4,6 +4,7 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import type { AuthUser } from '../../shared/types';
+import { lazyStorage } from '../lib/storage';
 
 export type SyncStatus = 'idle' | 'syncing' | 'error';
 
@@ -33,6 +34,7 @@ export const useAuth = create<AuthState>()(
     }),
     {
       name: 'om-auth',
+      storage: lazyStorage(50),
       version: 1,
       partialize: (s) => ({ token: s.token, user: s.user, lastSyncedAt: s.lastSyncedAt }),
     },

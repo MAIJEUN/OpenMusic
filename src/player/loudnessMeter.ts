@@ -31,7 +31,7 @@ export function setReferenceLookup(fn: (videoId: string) => number | undefined) 
   referenceOf = fn;
 }
 
-const KEY = 'om-loudness-measured';
+export const MEASURED_KEY = 'om-loudness-measured';
 const MAX_ENTRIES = 3000;
 /** 이만큼(초) 들어야 곡 음량으로 인정 */
 const MIN_SECONDS = 30;
@@ -39,7 +39,7 @@ const TICK_MS = 100;
 
 let measured: Record<string, Measured> = (() => {
   try {
-    return JSON.parse(localStorage.getItem(KEY) ?? '{}') as Record<string, Measured>;
+    return JSON.parse(localStorage.getItem(MEASURED_KEY) ?? '{}') as Record<string, Measured>;
   } catch {
     return {};
   }
@@ -47,7 +47,7 @@ let measured: Record<string, Measured> = (() => {
 const listeners = new Set<() => void>();
 
 /** '측정 기록 지우기'를 한 시각 — 동기화할 때 그 전에 잰 값이 다른 기기에서 되살아나지 않게 */
-const CLEARED_KEY = 'om-loudness-cleared';
+export const CLEARED_KEY = 'om-loudness-cleared';
 let clearedAt = (() => {
   try {
     return Number(localStorage.getItem(CLEARED_KEY)) || 0;
@@ -59,7 +59,7 @@ export const measuredClearedAt = () => clearedAt;
 
 const persist = () => {
   try {
-    localStorage.setItem(KEY, JSON.stringify(measured));
+    localStorage.setItem(MEASURED_KEY, JSON.stringify(measured));
     localStorage.setItem(CLEARED_KEY, String(clearedAt));
   } catch {
     /* 저장 공간이 없으면 이번 세션에서만 쓴다 */
@@ -134,7 +134,7 @@ export function useLoudnessMeter() {
       lastSaved = 0;
     };
 
-    const timer = setInterval(() => {
+    const tick = () => {
       const s = usePlayer.getState();
       if (s.playingId !== id) {
         finish();
@@ -158,10 +158,23 @@ export function useLoudnessMeter() {
         const prev = measured[id];
         if (r && r.seconds >= MIN_SECONDS && (!prev || r.seconds >= prev.seconds)) save(id, { ...r, at: Date.now() });
       }
-    }, TICK_MS);
+    };
+    // 스펙트럼이 꺼져 있으면 잴 소리가 없으니 타이머도 돌리지 않는다
+    let timer: ReturnType<typeof setInterval> | null = null;
+    const onSpectrum = () => {
+      if (spectrum.state === 'on') timer ??= setInterval(tick, TICK_MS);
+      else if (timer) {
+        clearInterval(timer);
+        timer = null;
+        finish();
+      }
+    };
+    const off = spectrum.subscribeState(onSpectrum);
+    onSpectrum();
     return () => {
+      off();
+      if (timer) clearInterval(timer);
       finish();
-      clearInterval(timer);
     };
   }, []);
 }

@@ -36,6 +36,8 @@
   color-scheme: dark;
   --theme-1: rgb(255, 78, 69);
   --theme-2: rgb(199, 15, 91);
+  --theme-1-to: rgb(255, 78, 69);
+  --theme-2-to: rgb(199, 15, 91);
   /* 강조색을 흰색과 섞은 밝은 버전 (재생 중 표시 등) */
   --theme-light: color-mix(in srgb, var(--theme-1) 45%, white);
   transition:
@@ -47,6 +49,15 @@
   transition:
     --theme-1 0.9s ease,
     --theme-2 0.9s ease;
+}
+
+/* 색이 바뀌는 동안 상속받는 요소 전체의 스타일이 매 프레임 다시 계산된다.
+   수백 줄이 들어가는 목록은 중간값 대신 바뀔 색을 바로 받고, 필요한 줄만 스스로 부드럽게 바꾼다 */
+.track-list,
+.queue-list {
+  --theme-1: var(--theme-1-to);
+  --theme-2: var(--theme-2-to);
+  --theme-light: color-mix(in srgb, var(--theme-1-to) 45%, white);
 }
 
 *,
@@ -414,6 +425,9 @@ p {
 }
 
 /* 로그인 / 계정 */
+.account-login__icon {
+  display: none;
+}
 .account-login {
   margin-left: 6px;
   padding: 6px 16px;
@@ -702,9 +716,9 @@ p {
 .sidebar--collapsed .sidebar__divider {
   margin: 8px;
 }
-.sidebar--collapsed .sidebar__new {
+.sidebar--collapsed .sidebar__actions .sidebar__new {
+  flex: none;
   width: 48px;
-  margin: 0 auto 8px;
   padding: 0;
 }
 .sidebar--collapsed .sidebar__playlist {
@@ -775,6 +789,11 @@ p {
   width: 180px;
   cursor: pointer;
 }
+.new-card {
+  display: flex;
+  flex-direction: column;
+  text-align: left;
+}
 .media-card__art {
   position: relative;
   aspect-ratio: 1;
@@ -794,6 +813,7 @@ p {
   transition: opacity 0.15s;
 }
 .media-card:hover .media-card__hover,
+.media-card:has(:focus-visible) .media-card__hover,
 .media-card__hover:has(.play-circle--visible) {
   opacity: 1;
 }
@@ -858,11 +878,19 @@ p {
   display: flex;
   flex-direction: column;
 }
+/* 화면 밖의 줄은 브라우저가 그리지 않게 한다 (첫 화면에 보이는 줄은 제외) */
+.track-list > .track-row:nth-child(n + 20),
+.sortable-item:nth-child(n + 20) > .track-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 56px;
+}
 .track-row {
   display: flex;
   align-items: center;
   gap: 16px;
-  min-height: 56px;
+  /* TrackRow.tsx의 ROW_H와 같아야 한다 */
+  flex: none;
+  height: 56px;
   padding: 0 8px;
   border-bottom: 1px solid var(--border);
   cursor: pointer;
@@ -873,6 +901,7 @@ p {
 }
 .track-row--current {
   background: color-mix(in srgb, var(--theme-1) 12%, transparent);
+  transition: background-color 1.2s ease;
 }
 .track-row__lead {
   flex: none;
@@ -899,6 +928,7 @@ p {
   height: 26px;
 }
 .track-row:hover .track-row__overlay,
+.track-row__overlay:focus-visible,
 .track-row__overlay--visible {
   opacity: 1;
 }
@@ -923,9 +953,10 @@ p {
 .track-row__num-play {
   position: absolute;
   inset: 0;
-  display: none;
+  display: grid;
   place-items: center;
   color: #fff;
+  opacity: 0;
 }
 .track-row__num-play svg {
   width: 26px;
@@ -934,8 +965,12 @@ p {
 .track-row:hover .track-row__number > :first-child {
   visibility: hidden;
 }
-.track-row:hover .track-row__num-play {
-  display: grid;
+.track-row:hover .track-row__num-play,
+.track-row__num-play:focus-visible {
+  opacity: 1;
+}
+.track-row__number:has(.track-row__num-play:focus-visible) > :first-child {
+  visibility: hidden;
 }
 .track-row__main {
   flex: 1 1 0;
@@ -1474,6 +1509,7 @@ p {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  justify-content: center;
   gap: 8px;
   margin-bottom: 24px;
 }
@@ -1570,7 +1606,9 @@ p {
   display: flex;
   align-items: center;
   gap: 16px;
-  padding: 8px;
+  /* NowPlaying.tsx의 QUEUE_ROW_H와 같아야 한다 */
+  height: 56px;
+  padding: 0 8px;
   border-radius: 4px;
   cursor: pointer;
   background: transparent;
@@ -1582,6 +1620,23 @@ p {
 }
 .queue-item--current {
   background: color-mix(in srgb, var(--theme-1) 20%, rgba(255, 255, 255, 0.06));
+  transition: background-color 1.2s ease;
+}
+/* 아직 그리지 않은 줄이 차지할 빈칸. 감지용 요소는 그려진 쪽으로 1500px 나와 있어서 빈칸이 보이기 전에 미리 그린다 */
+.range-space {
+  position: relative;
+}
+.range-sensor {
+  position: absolute;
+  inset: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+.range-sensor--above {
+  bottom: -1500px;
+}
+.range-sensor--below {
+  top: -1500px;
 }
 .queue-item--dragging {
   background: color-mix(in srgb, var(--theme-1) 18%, #2a2a2a);
@@ -1631,6 +1686,7 @@ p {
 }
 .queue-item__title,
 .queue-item__artist {
+  line-height: 1.35;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1657,10 +1713,14 @@ p {
   display: none;
   align-items: center;
 }
-.queue-item:hover .queue-item__duration {
+.queue-item:hover .queue-item__duration,
+.queue-item:focus-visible .queue-item__duration,
+.queue-item:has(:focus-visible) .queue-item__duration {
   display: none;
 }
-.queue-item:hover .queue-item__tools {
+.queue-item:hover .queue-item__tools,
+.queue-item:focus-visible .queue-item__tools,
+.queue-item:has(:focus-visible) .queue-item__tools {
   display: flex;
 }
 .queue-item__handle {
@@ -1958,9 +2018,17 @@ p {
 
 .toasts {
   position: fixed;
-  left: 24px;
-  bottom: calc(var(--player-h) + 16px);
+  inset: auto auto calc(var(--player-h) + 16px) 24px;
   z-index: 100;
+  /* 창이 떠 있을 때는 popover로 맨 위 층에 올라가므로 popover 기본 모양을 지운다 */
+  width: auto;
+  height: auto;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  overflow: visible;
+  color: inherit;
+  background: none;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1992,24 +2060,28 @@ p {
   font-weight: 500;
 }
 
-.modal-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 95;
-  background: rgba(0, 0, 0, 0.6);
-  display: grid;
-  place-items: center;
-  padding: 16px;
-  animation: fade-in 0.15s ease-out;
-}
 .modal {
-  width: min(560px, 100%);
-  max-height: calc(100vh - 32px);
+  width: min(560px, 100vw - 32px);
+  max-width: none;
+  max-height: calc(100dvh - 32px);
+  padding: 0;
+  border: 0;
   overflow-y: auto;
+  /* 창을 끝까지 스크롤해도 뒤쪽 페이지가 따라 움직이지 않게 */
+  overscroll-behavior: contain;
+  color: var(--text);
   background: #212121;
   border-radius: 12px;
-  padding: 16px 24px 24px;
   box-shadow: 0 16px 48px rgba(0, 0, 0, 0.7);
+}
+.modal::backdrop {
+  background: rgba(0, 0, 0, 0.6);
+  overflow: hidden;
+  overscroll-behavior: contain;
+  animation: fade-in 0.15s ease-out;
+}
+.modal__inner {
+  padding: 16px 24px 24px;
 }
 .modal__header {
   display: flex;
@@ -2017,7 +2089,7 @@ p {
   justify-content: space-between;
   margin-bottom: 8px;
 }
-.modal__header h2 {
+.modal__header h1 {
   font-size: 20px;
   font-weight: 500;
 }
@@ -2167,9 +2239,15 @@ p {
   .app .sidebar__divider {
     margin: 8px;
   }
-  .app .sidebar__new {
+  .app .sidebar__actions {
+    flex-direction: column;
+    align-items: center;
+    margin: 0 0 8px;
+  }
+  .app .sidebar__actions .sidebar__new {
+    flex: none;
     width: 48px;
-    margin: 0 auto 8px;
+    margin: 0;
     padding: 0;
   }
   .app .sidebar__playlist {
@@ -2222,6 +2300,22 @@ p {
     padding: 0 8px;
     gap: 8px;
   }
+  .topbar__right {
+    gap: 0;
+  }
+  /* 좁은 화면에서는 로그인 버튼을 아이콘으로 */
+  .account-login {
+    width: 40px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+  .account-login__icon {
+    display: block;
+  }
+  .account-login__label {
+    display: none;
+  }
   .page {
     padding-top: 16px;
   }
@@ -2247,12 +2341,16 @@ p {
   .track-row {
     border-bottom: 0;
     gap: 12px;
-    padding: 4px 0;
+    padding: 0;
   }
-  .track-row__col,
-  .track-row__duration,
+  .track-row__col {
+    display: none;
+  }
   .track-row__sub {
     display: block;
+  }
+  .track-row__duration {
+    width: auto;
   }
   .track-row__actions {
     opacity: 1;
@@ -2388,8 +2486,11 @@ p {
   .np__tabs {
     position: sticky;
     top: 0;
-    background: var(--bg);
     z-index: 2;
+    margin: 0 -20px;
+    padding: 0 20px;
+    background: rgba(3, 3, 3, 0.45);
+    backdrop-filter: blur(24px);
   }
   .np__panel {
     overflow: visible;
@@ -2399,8 +2500,7 @@ p {
   }
 
   .toasts {
-    left: 8px;
-    right: 8px;
+    inset-inline: 8px;
   }
   .toast {
     min-width: 0;
@@ -2411,6 +2511,13 @@ p {
 @media (hover: none) {
   .track-row__actions {
     opacity: 1;
+  }
+  /* 터치 화면에는 마우스를 올려 볼 방법이 없으므로 대기열의 메뉴 버튼을 늘 보여준다 */
+  .queue-item .queue-item__duration {
+    display: none;
+  }
+  .queue-item .queue-item__tools {
+    display: flex;
   }
   .media-card__hover {
     display: none;
@@ -2596,6 +2703,16 @@ p {
 .upnext__source {
   min-width: 0;
 }
+.upnext__past {
+  width: 100%;
+  min-height: 44px;
+  margin-bottom: 4px;
+  font-size: 13px;
+  color: var(--text-2);
+}
+.upnext__past:hover {
+  color: var(--text);
+}
 .upnext__save {
   flex: none;
 }
@@ -2757,10 +2874,25 @@ p {
   color: #0f0f0f;
   font-weight: 500;
 }
-.settings__status {
+.settings__more {
+  margin-bottom: 8px;
   font-size: 12px;
+  line-height: 1.5;
   color: var(--text-2);
-  margin-bottom: 16px;
+}
+.settings__more summary {
+  width: fit-content;
+  cursor: pointer;
+}
+.settings__more summary:hover {
+  color: var(--text);
+}
+.settings__more ul {
+  margin: 8px 0 0;
+  padding-left: 18px;
+}
+.settings__status {
+  margin-top: 8px;
 }
 .settings__status > div + div {
   margin-top: 2px;

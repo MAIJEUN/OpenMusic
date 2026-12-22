@@ -1,0 +1,4 @@
+# 파일 이름에 내용의 해시가 들어 있어서 바뀌면 이름도 바뀐다. 다시 확인하지 않고 바로 쓰게 한다.
+# (배포가 퍼지는 순간 없는 파일 대신 index.html이 올 수 있어서, 1년·immutable 대신 하루 + 뒤에서 갱신으로 둔다)
+/assets/*
+  Cache-Control: public, max-age=86400, stale-while-revalidate=604800

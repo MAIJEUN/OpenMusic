@@ -1,7 +1,7 @@
-import { useEffect } from 'react';
-import { Route, Routes, useLocation } from 'react-router-dom';
+import { Route, Routes } from 'react-router-dom';
 import { ContextMenu } from './components/ContextMenu';
 import { Dialogs } from './components/Dialogs';
+import { NavigationEffects } from './components/NavigationEffects';
 import { NowPlaying } from './components/NowPlaying';
 import { PlayerBar } from './components/PlayerBar';
 import { Sidebar } from './components/Sidebar';
@@ -15,28 +15,21 @@ import { SearchPage } from './pages/SearchPage';
 import { WatchPage } from './pages/WatchPage';
 import { PlayerHost } from './player/PlayerHost';
 import { useLibrarySync } from './lib/sync';
+import { useTabSync } from './lib/tabSync';
 import { usePlayer } from './store/player';
 import { useUi } from './store/ui';
-
-function ScrollToTop() {
-  const { pathname, search } = useLocation();
-  useEffect(() => {
-    window.scrollTo(0, 0);
-    useUi.getState().setNowPlaying(false);
-  }, [pathname, search]);
-  return null;
-}
 
 export default function App() {
   useShortcuts();
   useLibrarySync();
+  useTabSync();
   const collapsed = useUi((s) => s.sidebarCollapsed);
   const npOpen = useUi((s) => s.nowPlayingOpen);
   const hasPlayer = usePlayer((s) => s.queue.length > 0);
 
   return (
     <div className={`app ${collapsed ? 'app--collapsed' : ''} ${hasPlayer ? 'app--has-player' : ''} ${npOpen ? 'app--np' : ''}`}>
-      <ScrollToTop />
+      <NavigationEffects />
       <ThemeController />
       <TopBar />
       <Sidebar />

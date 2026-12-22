@@ -4,6 +4,7 @@
  * (바뀌면 401/403이 나므로 다시 찾는다). 재생은 브라우저에서 SoundCloud 공식 임베드 플레이어(Widget)로 한다.
  */
 import type { CollectionDetail, Track } from '../shared/types.js';
+import { fetchWithTimeout } from './http.js';
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
 const API = 'https://api-v2.soundcloud.com';
@@ -14,11 +15,11 @@ type AnyNode = any;
 let clientId: Promise<string> | null = null;
 
 async function findClientId(): Promise<string> {
-  const home = await (await fetch('https://soundcloud.com/', { headers: { 'User-Agent': UA } })).text();
+  const home = await (await fetchWithTimeout('https://soundcloud.com/', { headers: { 'User-Agent': UA } }, 10_000)).text();
   const scripts = [...home.matchAll(/<script crossorigin src="(https:\/\/a-v2\.sndcdn\.com\/assets\/[^"]+\.js)"/g)].map((m) => m[1]);
   // client_id는 보통 마지막 쪽 스크립트에 들어 있다
   for (const src of scripts.reverse()) {
-    const js = await (await fetch(src)).text();
+    const js = await (await fetchWithTimeout(src, {}, 10_000)).text();
     const m = /client_id\s*[:=]\s*"([a-zA-Z0-9]{32})"/.exec(js) ?? /[?&]client_id=([a-zA-Z0-9]{32})/.exec(js);
     if (m) return m[1];
   }
@@ -33,7 +34,7 @@ function getClientId(): Promise<string> {
 async function scFetch(path: string, params: Record<string, string> = {}): Promise<AnyNode> {
   for (let attempt = 0; attempt < 2; attempt++) {
     const id = await getClientId();
-    const res = await fetch(`${API}${path}?${new URLSearchParams({ ...params, client_id: id })}`, { headers: { 'User-Agent': UA } });
+    const res = await fetchWithTimeout(`${API}${path}?${new URLSearchParams({ ...params, client_id: id })}`, { headers: { 'User-Agent': UA } });
     if (res.status === 401 || res.status === 403) {
       clientId = null; // 바뀐 client_id 다시 찾기
       continue;
@@ -86,7 +87,7 @@ export async function scCollection(id: string): Promise<CollectionDetail> {
   let url = path.includes('/') && /^(on|api)\.soundcloud\.com\//.test(path) ? `https://${path}` : `https://soundcloud.com/${path}`;
   // 짧은 주소(on.soundcloud.com)는 실제 주소로 따라간다
   if (url.startsWith('https://on.soundcloud.com/')) {
-    const r = await fetch(url, { redirect: 'manual', headers: { 'User-Agent': UA } });
+    const r = await fetchWithTimeout(url, { redirect: 'manual', headers: { 'User-Agent': UA } });
     const loc = r.headers.get('location');
     if (loc) url = loc.split('?')[0];
   }
