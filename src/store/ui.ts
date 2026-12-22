@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import type { OriginalSong, Track } from '../../shared/types';
-import type { CollectionInfo } from './library';
+import { useLibrary, type CollectionInfo, type Space } from './library';
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { lazyStorage } from '../lib/storage';
@@ -41,6 +41,8 @@ export interface PlaybackSettings {
   /** 볼륨 균형 조정 (곡마다 다른 음량을 맞춘다). 예전 설정에는 없어서 비어 있으면 'normal' */
   normalize?: 'off' | 'normal' | 'strong';
 }
+
+export const DEFAULT_PLAYBACK: PlaybackSettings = { crossfade: 5, skipNonMusic: true, skipSilence: true, silenceSeconds: 3, normalize: 'normal' };
 
 export interface LyricsOverride {
   hidden?: boolean;
@@ -129,7 +131,7 @@ export const useUi = create<UiState>()(
   persist(
     (set) => ({
       sidebarCollapsed: false,
-      playback: { crossfade: 5, skipNonMusic: true, skipSilence: true, silenceSeconds: 3, normalize: 'normal' },
+      playback: DEFAULT_PLAYBACK,
       playbackAt: 0,
       setPlayback: (patch) => set((s) => ({ playback: { ...s.playback, ...patch }, playbackAt: Date.now() })),
       lyricsOffsets: {},
@@ -200,9 +202,16 @@ export const useUi = create<UiState>()(
         lyricsOverrides: s.lyricsOverrides,
         lyricsAt: s.lyricsAt,
         versionOff: s.versionOff,
+        /** 이 설정의 주인 (보관함과 함께 바뀐다) */
+        space: useLibrary.getState().space,
       }),
       merge: (persisted, current) => {
-        const p = (persisted ?? {}) as Partial<UiState>;
+        const { space, ...p } = (persisted ?? {}) as Partial<UiState> & { space?: Space };
+        const owner = useLibrary.getState().space.id;
+        if (space?.id && owner && space.id !== owner) {
+          // 계정을 바꾸는 도중에 저장이 끊겨 설정만 전 계정의 것으로 남음 → 화면 배치만 쓴다
+          return { ...current, sidebarCollapsed: p.sidebarCollapsed ?? current.sidebarCollapsed, npMode: p.npMode ?? current.npMode };
+        }
         return { ...current, ...p, playback: { ...current.playback, ...(p.playback ?? {}) } };
       },
     },

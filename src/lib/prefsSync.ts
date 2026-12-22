@@ -7,7 +7,7 @@
  * 볼륨·화면 배치처럼 기기마다 다른 게 자연스러운 설정은 동기화하지 않는다.
  */
 import type { PlaybackSettings, LyricsOverride } from '../store/ui';
-import { useUi } from '../store/ui';
+import { DEFAULT_PLAYBACK, useUi } from '../store/ui';
 import type { Measured } from '../player/loudnessMeter';
 import { allMeasured, measuredClearedAt, replaceMeasured } from '../player/loudnessMeter';
 
@@ -22,6 +22,18 @@ export interface Prefs {
   measured: Record<string, Measured>;
   measuredClearedAt: number;
 }
+
+/** 아무것도 바꾸지 않은 처음 상태 */
+export const emptyPrefs = (): Prefs => ({
+  playback: DEFAULT_PLAYBACK,
+  playbackAt: 0,
+  lyricsOffsets: {},
+  lyricsOverrides: {},
+  lyricsAt: {},
+  versionOff: {},
+  measured: {},
+  measuredClearedAt: 0,
+});
 
 export function localPrefs(): Prefs {
   const u = useUi.getState();
