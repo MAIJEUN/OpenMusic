@@ -154,8 +154,9 @@ export function createAuth(opts: AuthOptions) {
     return { token: await issue(user), user };
   }
 
-  async function testLogin(): Promise<{ token: string; user: AuthUser }> {
-    const user: AuthUser = { id: 'test:1', email: 'test@example.com', name: '테스트 사용자' };
+  /** n: 계정 바꾸기를 확인할 때 쓰는 테스트 계정 번호 */
+  async function testLogin(n = 1): Promise<{ token: string; user: AuthUser }> {
+    const user: AuthUser = { id: `test:${n}`, email: 'test@example.com', name: n === 1 ? '테스트 사용자' : `테스트 사용자 ${n}` };
     return { token: await issue(user), user };
   }
 

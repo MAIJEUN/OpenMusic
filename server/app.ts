@@ -119,7 +119,8 @@ export function createApp(provider: Provider, config: ServerConfig, auth?: Auth)
   app.post('/auth/test', async (c) => {
     const a = needAuth();
     if (!a.testLogin) throw new HttpError(404, '테스트 로그인은 목 데이터 모드에서만 쓸 수 있습니다.');
-    return c.json(await a.testLogin());
+    const { n } = await c.req.json<{ n?: unknown }>().catch(() => ({ n: 1 }));
+    return c.json(await a.testLogin(Number.isInteger(n) ? (n as number) : 1));
   });
 
   app.get('/auth/me', async (c) => c.json({ user: await userOf(c) }));

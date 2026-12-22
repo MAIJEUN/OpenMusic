@@ -8,11 +8,12 @@
 import type { PersistStorage, StorageValue } from 'zustand/middleware';
 
 const flushers = new Set<() => void>();
-const flushAll = () => flushers.forEach((f) => f());
+/** 모아 둔 저장을 지금 바로 한다 */
+export const flushStorage = () => flushers.forEach((f) => f());
 
 if (typeof window !== 'undefined') {
-  window.addEventListener('pagehide', flushAll);
-  document.addEventListener('visibilitychange', () => document.visibilityState === 'hidden' && flushAll());
+  window.addEventListener('pagehide', flushStorage);
+  document.addEventListener('visibilitychange', () => document.visibilityState === 'hidden' && flushStorage());
 }
 
 /** 창을 닫거나 화면이 가려질 때 실행할 저장 작업 등록 */

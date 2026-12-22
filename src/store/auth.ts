@@ -28,7 +28,7 @@ export const useAuth = create<AuthState>()(
       sync: 'idle',
       syncError: null,
       lastSyncedAt: null,
-      setSession: (token, user) => set({ token, user }),
+      setSession: (token, user) => set((s) => ({ token, user, lastSyncedAt: s.user?.id === user.id ? s.lastSyncedAt : null })),
       clear: () => set({ token: null, user: null, sync: 'idle', syncError: null }),
       setSync: (sync, error = null) => set((s) => ({ sync, syncError: error, lastSyncedAt: sync === 'idle' && !error ? Date.now() : s.lastSyncedAt })),
     }),

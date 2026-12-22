@@ -44,6 +44,17 @@ export interface LibraryData {
   deleted: Deleted;
 }
 
+/** 이 보관함의 주인 (lib/space.ts) */
+export interface Space {
+  /** 계정 ID. 로그인한 적이 없으면 null */
+  id: string | null;
+  /** 이 계정의 것이 된 시각 (탭마다 주인이 다를 때 나중 것을 따른다) */
+  at: number;
+  /** 아직 서버에 올리지 못한 변경이 있는지 */
+  unsynced?: boolean;
+}
+const noSpace: Space = { id: null, at: 0 };
+
 const emptyDeleted = (): Deleted => ({ saved: {}, playlists: {}, liked: {} });
 const without = (m: Record<string, number>, key: string) => {
   if (!(key in m)) return m;
@@ -116,6 +127,8 @@ interface LibraryState {
   playlists: LocalPlaylist[];
   liked: LikedTrack[];
   deleted: Deleted;
+  space: Space;
+  setSpace: (space: Space) => void;
   /** 동기화로 받은 보관함으로 바꾼다 */
   replaceAll: (d: LibraryData) => void;
 
@@ -149,6 +162,8 @@ export const useLibrary = create<LibraryState>()(
       playlists: [],
       liked: [],
       deleted: emptyDeleted(),
+      space: noSpace,
+      setSpace: (space) => set({ space }),
       replaceAll: (d) => set({ saved: d.saved, playlists: d.playlists, liked: d.liked, deleted: d.deleted }),
 
       isSaved: (id) => get().saved.some((s) => s.id === id),
@@ -251,14 +266,15 @@ export const useLibrary = create<LibraryState>()(
       name: 'om-library',
       storage: lazyStorage(150),
       version: 4,
-      partialize: (s) => ({ saved: s.saved, playlists: s.playlists, liked: s.liked, deleted: s.deleted }),
+      partialize: (s) => ({ saved: s.saved, playlists: s.playlists, liked: s.liked, deleted: s.deleted, space: s.space }),
       migrate: (persisted) => {
-        const old = (persisted ?? {}) as Partial<LibraryData>;
+        const old = (persisted ?? {}) as Partial<LibraryData & { space: Space }>;
         return {
           saved: (old.saved ?? []).filter((c) => c.kind === 'playlist' || c.kind === 'album'),
           playlists: old.playlists ?? [],
           liked: old.liked ?? [],
           deleted: old.deleted ?? emptyDeleted(),
+          space: old.space ?? noSpace,
         };
       },
     },

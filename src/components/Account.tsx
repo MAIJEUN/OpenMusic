@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { MdLogout, MdPersonOutline, MdSync } from 'react-icons/md';
-import type { ServerConfig } from '../../shared/types';
+import type { AuthUser, ServerConfig } from '../../shared/types';
 import { api, authApi } from '../lib/api';
 import { syncNow } from '../lib/sync';
 import { useAuth } from '../store/auth';
+import { useLibrary } from '../store/library';
 import { toast, useUi } from '../store/ui';
 import { openMenuFromEvent } from './menus';
 
@@ -50,17 +51,29 @@ function useAuthConfig(): ServerConfig['auth'] | null {
   return cfg;
 }
 
-const finishLogin = (r: { token: string; user: { name: string } }, done?: () => void) => {
-  useAuth.getState().setSession(r.token, r.user as never);
+const finishLogin = (r: { token: string; user: AuthUser }, done?: () => void) => {
+  const owner = useLibrary.getState().space.id;
+  const switched = !!owner && owner !== r.user.id;
+  useAuth.getState().setSession(r.token, r.user);
   done?.();
-  toast(`${r.user.name}님, 로그인했어요. 내 보관함을 동기화합니다`);
+  toast(`${r.user.name}님, 로그인했어요. ${switched ? '이 계정의 보관함으로 바꿉니다' : '내 보관함을 동기화합니다'}`);
 };
+
+/** 로그아웃. 아직 올리지 못한 변경이 있으면 먼저 저장해 본다 (안 되면 이 브라우저에 남아 있다가 다음 로그인 때 올라간다) */
+async function logout() {
+  window.google?.accounts?.id.disableAutoSelect();
+  if (useLibrary.getState().space.unsynced) await Promise.race([syncNow(), new Promise((r) => setTimeout(r, 3000))]);
+  if (!useAuth.getState().token) return;
+  useAuth.getState().clear();
+  toast('로그아웃했어요. 이 브라우저의 보관함은 그대로 남아 있어요');
+}
 
 /** 로그인 창 내용 */
 export function LoginPanel({ onDone }: { onDone: () => void }) {
   const cfg = useAuthConfig();
   const btnRef = useRef<HTMLDivElement>(null);
   const [error, setError] = useState('');
+  const hasOwner = useLibrary((s) => s.space.id !== null);
 
   useEffect(() => {
     const clientId = cfg?.googleClientId;
@@ -90,7 +103,9 @@ export function LoginPanel({ onDone }: { onDone: () => void }) {
   return (
     <div className="login">
       <p className="modal__desc">
-        로그인하면 내 재생목록·좋아요·사이드바에 등록한 재생목록과 재생 설정·곡별 가사 싱크·음량 측정값을 다른 기기·브라우저에서도 그대로 쓸 수 있어요. 지금 이 브라우저에 있는 것들은 로그인한 계정의 것과 합쳐집니다.
+        로그인하면 내 재생목록·좋아요·사이드바에 등록한 재생목록과 재생 설정·곡별 가사 싱크·음량 측정값을 다른 기기·브라우저에서도 그대로 쓸 수 있어요. {hasOwner
+          ? '보관함은 계정마다 따로 둡니다. 전에 쓰던 계정과 다른 계정으로 로그인하면 그 계정의 보관함으로 바뀝니다.'
+          : '지금 이 브라우저에 있는 것들은 로그인한 계정의 것과 합쳐집니다.'}
       </p>
       <div className="login__buttons">
         {cfg?.googleClientId && <div ref={btnRef} className="login__google" />}
@@ -151,11 +166,7 @@ export function AccountButton() {
       {
         label: '로그아웃',
         icon: <MdLogout />,
-        onSelect: () => {
-          window.google?.accounts?.id.disableAutoSelect();
-          useAuth.getState().clear();
-          toast('로그아웃했어요. 이 브라우저의 보관함은 그대로 남아 있어요');
-        },
+        onSelect: () => void logout(),
       },
     ]);
   };
