@@ -53,13 +53,14 @@ function fetchCounterpart(videoId: string): Promise<Counterpart | null> {
   if (!p) {
     p = api
       .counterpart(videoId)
-      .catch(() => null)
       .then((cp) => withEstimatedSegments(videoId, cp).catch(() => cp))
       .then((cp) => {
         cache.set(videoId, cp);
-        pending.delete(videoId);
         return cp;
-      });
+      })
+      // 네트워크 오류는 '짝 없음'으로 기억하지 않고 다음에 다시 묻는다
+      .catch(() => null)
+      .finally(() => pending.delete(videoId));
     pending.set(videoId, p);
   }
   return p;

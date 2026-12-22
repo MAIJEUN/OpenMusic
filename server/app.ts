@@ -4,11 +4,18 @@
  */
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
+import type { Context, MiddlewareHandler } from 'hono';
 import type { SearchFilter, ServerConfig } from '../shared/types.js';
 import type { Provider } from './provider.js';
 import type { Auth } from './auth.js';
+import { fetchWithTimeout } from './http.js';
 
 const MIN = 60_000;
+/** '없음'(null) 결과는 잠깐만 기억한다 — 외부 서비스가 잠시 실패해서 못 찾은 것일 수 있다 */
+const NULL_TTL_MS = 5 * MIN;
+
+/** 중계할 이미지 형식. SVG는 스크립트를 담을 수 있어서 우리 주소로 내보내지 않는다 */
+const IMAGE_TYPES = /^image\/(jpeg|png|webp|gif|avif)\b/i;
 
 /** 이미지 중계를 허용하는 호스트 (YouTube/Google 썸네일 서버) */
 const IMAGE_HOSTS = [
@@ -34,12 +41,12 @@ class HttpError extends Error {
 export function createApp(provider: Provider, config: ServerConfig, auth?: Auth) {
   /* 간단한 메모리 캐시 (Worker에서는 isolate 단위로 유지된다) */
   const cache = new Map<string, { value: unknown; expires: number }>();
-  async function cached<T>(key: string, ttlMs: number, fn: () => Promise<T>): Promise<T> {
+  async function cached<T>(key: string, ttlMs: number, fn: () => Promise<T>, nullTtlMs = ttlMs): Promise<T> {
     const hit = cache.get(key);
     if (hit && hit.expires > Date.now()) return hit.value as T;
     const value = await fn();
     if (cache.size >= 300) cache.delete(cache.keys().next().value as string);
-    cache.set(key, { value, expires: Date.now() + ttlMs });
+    cache.set(key, { value, expires: Date.now() + (value === null ? nullTtlMs : ttlMs) });
     return value;
   }
 
@@ -54,10 +61,24 @@ export function createApp(provider: Provider, config: ServerConfig, auth?: Auth)
   // GitHub Pages 등 다른 주소의 웹 앱도 쓸 수 있게 허용한다 (로그인은 쿠키가 아닌 Authorization 헤더로)
   app.use('*', cors({ origin: '*', allowMethods: ['GET', 'POST', 'PUT', 'OPTIONS'], allowHeaders: ['Content-Type', 'Authorization'], maxAge: 86400 }));
 
-  // 브라우저/CDN 캐시 시간 (초)
-  const ttl = (sec: number) => async (c: { header: (k: string, v: string) => void }, next: () => Promise<void>) => {
-    await next();
-    c.header('Cache-Control', `public, max-age=${sec}`);
+  // 브라우저/CDN 캐시 시간 (초). 오류 응답이나 이미 따로 정한 응답은 건드리지 않는다
+  const ttl =
+    (sec: number): MiddlewareHandler =>
+    async (c, next) => {
+      await next();
+      if (c.res.ok && !c.res.headers.has('Cache-Control')) c.header('Cache-Control', `public, max-age=${sec}`);
+    };
+  /** fresh=1: 원본 재생목록이 바뀌었는지 확인할 때 캐시를 건너뛰고 새로 받는다 (받은 결과는 캐시에 넣어 둔다) */
+  const freshOr = async <T,>(c: Context, key: string, ttlMs: number, fn: () => Promise<T>): Promise<T> => {
+    if (c.req.query('fresh') !== '1') return cached(key, ttlMs, fn);
+    const value = await fn();
+    cache.set(key, { value, expires: Date.now() + ttlMs });
+    c.header('Cache-Control', 'no-store');
+    return value;
+  };
+  /** 결과가 없으면(null) 브라우저도 잠깐만 기억하게 한다 */
+  const shortIfNull = (c: Context, value: unknown) => {
+    if (value === null) c.header('Cache-Control', `public, max-age=${NULL_TTL_MS / 1000}`);
   };
 
   const publicConfig: ServerConfig = auth?.enabled
@@ -120,21 +141,16 @@ export function createApp(provider: Provider, config: ServerConfig, auth?: Auth)
 
   app.get('/playlist/:id', async (c) => {
     const id = need(c.req.param('id'), 'id');
-    // fresh=1: 원본 재생목록이 바뀌었는지 확인할 때 — 캐시를 건너뛰고 새로 받는다 (받은 결과는 캐시에 넣어 둔다)
-    if (c.req.query('fresh') === '1') {
-      const value = await provider.playlist(id);
-      cache.set(`playlist:${id}`, { value, expires: Date.now() + 5 * MIN });
-      c.header('Cache-Control', 'no-store');
-      return c.json(value);
-    }
-    const value = await cached(`playlist:${id}`, 5 * MIN, () => provider.playlist(id));
-    c.header('Cache-Control', 'public, max-age=60');
-    return c.json(value);
+    const load = async () => ({ detail: await provider.playlist(id), at: Date.now() });
+    const { detail, at } = await freshOr(c, `playlist:${id}`, 5 * MIN, load);
+    // age: 원본에서 받은 지 몇 초 지났는지. 방금 받은 것이면 화면에서 다시 확인하지 않아도 된다
+    c.header('Cache-Control', 'no-store');
+    return c.json({ ...detail, age: Math.round((Date.now() - at) / 1000) });
   });
 
   app.get('/continuation', ttl(300), async (c) => {
     const token = need(c.req.query('token'), 'token');
-    return c.json(await cached(`cont:${token}`, 5 * MIN, () => provider.continuation(token)));
+    return c.json(await freshOr(c, `cont:${token}`, 5 * MIN, () => provider.continuation(token)));
   });
 
   app.get('/album/:id', ttl(1800), async (c) => {
@@ -165,7 +181,8 @@ export function createApp(provider: Provider, config: ServerConfig, auth?: Auth)
       ? { videoId: origId, title: str('origTitle') ?? '', artist: str('origArtist') ?? '', duration: Number(c.req.query('origDur')) || undefined }
       : undefined;
     const q = { title: str('title'), artist: str('artist'), album: str('album'), duration, original };
-    const lyrics = await cached(`lyrics:${id}:${origId ?? ''}`, 60 * MIN, () => provider.lyrics(id, q));
+    const lyrics = await cached(`lyrics:${id}:${origId ?? ''}`, 60 * MIN, () => provider.lyrics(id, q), NULL_TTL_MS);
+    shortIfNull(c, lyrics);
     return c.json(lyrics);
   });
 
@@ -182,7 +199,7 @@ export function createApp(provider: Provider, config: ServerConfig, auth?: Auth)
     const duration = Number(c.req.query('duration')) || undefined;
     const isVideo = c.req.query('video') === '1';
     const key = `loud:${title}:${artist}:${duration ?? ''}:${isVideo}`;
-    return c.json(await cached(key, 24 * 60 * MIN, () => provider.loudness({ title, artist, duration, isVideo }).catch(() => null)));
+    return c.json(await cached(key, 24 * 60 * MIN, () => provider.loudness({ title, artist, duration, isVideo })));
   });
 
   app.get('/counterpart/:id', ttl(86400), async (c) => {
@@ -203,11 +220,21 @@ export function createApp(provider: Provider, config: ServerConfig, auth?: Auth)
     if (target.protocol !== 'https:' || !IMAGE_HOSTS.some((re) => re.test(target.hostname))) {
       throw new HttpError(400, '허용되지 않은 이미지 주소입니다.');
     }
-    const upstream = await fetch(target.toString());
+    const upstream = await fetchWithTimeout(target.toString(), {}, 10_000);
     const type = upstream.headers.get('Content-Type') ?? '';
-    if (!upstream.ok || !type.startsWith('image/')) throw new HttpError(502, '이미지를 가져오지 못했습니다.');
+    // 다른 주소로 넘겨졌다면 그 주소도 허용된 곳이어야 한다
+    const finalHost = upstream.url ? new URL(upstream.url).hostname : target.hostname;
+    if (!upstream.ok || !IMAGE_TYPES.test(type) || !IMAGE_HOSTS.some((re) => re.test(finalHost))) {
+      throw new HttpError(502, '이미지를 가져오지 못했습니다.');
+    }
     return new Response(upstream.body, {
-      headers: { 'Content-Type': type, 'Cache-Control': 'public, max-age=86400', 'Access-Control-Allow-Origin': '*' },
+      headers: {
+        'Content-Type': type,
+        'Cache-Control': 'public, max-age=86400',
+        'Access-Control-Allow-Origin': '*',
+        'X-Content-Type-Options': 'nosniff',
+        'Content-Security-Policy': "default-src 'none'; sandbox",
+      },
     });
   });
 

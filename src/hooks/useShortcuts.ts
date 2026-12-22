@@ -2,10 +2,15 @@ import { useEffect } from 'react';
 import { player } from '../store/player';
 import { toast, useUi } from '../store/ui';
 
-function isTyping(target: EventTarget | null) {
-  const el = target as HTMLElement | null;
-  if (!el) return false;
-  return el.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName);
+/** 글자를 입력하거나 초점이 있는 요소가 직접 쓰는 키인지 (그러면 단축키로 가로채지 않는다) */
+function belongsToTarget(e: KeyboardEvent) {
+  const el = e.target as HTMLElement | null;
+  if (!el?.matches) return false;
+  // 볼륨 같은 막대는 화살표 키만 직접 쓴다
+  if (el.matches('input[type="range"]')) return e.key.startsWith('Arrow');
+  if (el.isContentEditable || el.matches('input, textarea, select')) return true;
+  // 키보드로 버튼에 초점을 옮긴 상태면 스페이스는 그 버튼을 누르는 키다 (마우스로 누른 버튼은 제외)
+  return e.key === ' ' && el.matches('button:focus-visible, [role="button"]:focus-visible, summary:focus-visible');
 }
 
 /**
@@ -16,8 +21,9 @@ export function useShortcuts() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
-      if (isTyping(e.target)) return;
-      if (useUi.getState().dialog) return;
+      if (belongsToTarget(e)) return;
+      const ui = useUi.getState();
+      if (ui.dialog || ui.menu) return;
       const p = player();
       const current = p.current();
       let handled = true;
@@ -70,7 +76,7 @@ export function useShortcuts() {
           break;
         case 'f':
         case 'F':
-          if (current) useUi.getState().setNowPlaying(!useUi.getState().nowPlayingOpen);
+          if (current) ui.setNowPlaying(!ui.nowPlayingOpen);
           break;
         default:
           handled = false;

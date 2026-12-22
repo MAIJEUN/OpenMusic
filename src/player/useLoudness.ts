@@ -127,12 +127,13 @@ function fetchFor(track: Track, ids: string[]): Promise<void> {
   if (!p) {
     p = api
       .loudness({ title: track.title, artist: artistNames(track.artists), duration: track.duration, isVideo: track.isVideo })
-      .catch(() => null)
       .then((l) => {
         for (const id of ids) loudness.set(id, l);
-        pending.delete(key);
         listeners.forEach((fn) => fn());
-      });
+      })
+      // 조회 실패는 '정보 없음'으로 기억하지 않고 다음에 다시 묻는다
+      .catch(() => {})
+      .finally(() => pending.delete(key));
     pending.set(key, p);
   }
   return p;

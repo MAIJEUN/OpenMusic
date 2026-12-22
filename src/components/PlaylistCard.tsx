@@ -1,6 +1,6 @@
 import { useState, type MouseEvent } from 'react';
 import { MdMoreVert, MdPause, MdPlayArrow } from 'react-icons/md';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import type { Track } from '../../shared/types';
 import { api, loadAllTracks } from '../lib/api';
 import { collectionPath, likedTracks, useLibrary, type CollectionInfo } from '../store/library';
@@ -62,9 +62,9 @@ export function PlaylistCard({ collection }: { collection: CollectionInfo }) {
           </button>
         </div>
       </div>
-      <div className="media-card__title" title={collection.title}>
+      <Link to={path} className="media-card__title" title={collection.title} onClick={(e) => e.stopPropagation()}>
         {collection.title}
-      </div>
+      </Link>
       {collection.subtitle && <div className="media-card__subtitle">{collection.subtitle}</div>}
     </div>
   );

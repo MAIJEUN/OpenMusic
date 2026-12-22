@@ -32,13 +32,21 @@ async function fetchLatest(id: string): Promise<Track[]> {
   return loadAllTracks(await api.playlistFresh(id));
 }
 
+/** 목록을 다 받기 전에 재생을 시작한 재생목록 (나머지 곡이 채워지는 것은 원본 변경이 아니므로 알리지 않는다) */
+const filling = new Set<string>();
+/** 받은 곡까지로 재생을 시작한 뒤, 나머지 곡을 다 받으면 대기열에 채운다 */
+export function fillQueueLater(path: string, all: Promise<Track[]>) {
+  filling.add(path);
+  void all.then((tracks) => tracks.length && applyLatest(path, tracks)).finally(() => filling.delete(path));
+}
+
 /** 최신 곡 목록을 대기열에 반영하고, 바뀐 게 있으면 알려 준다 */
 export function applyLatest(path: string, tracks: Track[]) {
   lastChecked.set(path, Date.now());
   const s = player();
   if (s.source?.path !== path) return;
   const r = s.syncFromSource(path, tracks);
-  if (!r || (!r.added && !r.removed && !r.reordered)) return;
+  if (!r || filling.has(path) || (!r.added && !r.removed && !r.reordered)) return;
   const parts = [r.added && `${r.added}곡 추가`, r.removed && `${r.removed}곡 삭제`, r.reordered && '순서 변경'].filter(Boolean);
   toast(`'${s.source.title}' 원본 재생목록의 변경 사항을 반영했어요 (${parts.join(' · ')})`);
 }

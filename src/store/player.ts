@@ -2,8 +2,10 @@ import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import type { Track } from '../../shared/types';
 import { isSpotifyId } from '../../shared/links';
-import { api } from '../lib/api';
+import { api, ApiError } from '../lib/api';
 import { shuffleArray, uid } from '../lib/format';
+import { syncQueue, trackKey } from '../lib/queueSync';
+import { lazyStorage, onLeave } from '../lib/storage';
 import type { Engine, EngineState } from '../player/engine';
 import { toast } from './ui';
 
@@ -34,10 +36,12 @@ interface PlayerState {
   queue: QueueItem[];
   index: number;
   source: PlaySource | null;
-  shuffle: boolean;
   /** 셔플 모드 (재생목록을 바꿔도 유지된다) */
+  shuffle: boolean;
   /** 셔플 전 순서(uid) — 셔플 해제 시 복원 */
   originalOrder: string[] | null;
+  /** 재생 중인 재생목록 원본에서 마지막으로 본 곡 순서. 원본이 바뀌었는지 이것과 비교한다 */
+  sourceKeys: string[] | null;
   repeat: Repeat;
   status: Status;
   position: number;
@@ -95,11 +99,16 @@ interface PlayerState {
 let engine: Engine | null = null;
 
 /**
- * 사용자가 직접 멈췄는지. 모바일 브라우저는 화면이 꺼지거나 다른 앱으로 가면 영상을 멈추는데,
+ * 사용자가 재생을 원하는 상태인지. 모바일 브라우저는 화면이 꺼지거나 다른 앱으로 가면 영상을 멈추는데,
  * 그런 '저절로 멈춤'과 사용자가 누른 일시정지를 구분해서 저절로 멈춘 경우만 다시 재생한다.
+ * 곡을 찾거나 불러오는 중에 누른 재생·일시정지도 여기에 남아서, 준비가 끝났을 때 그대로 따른다.
  */
-let userPaused = false;
-export const isUserPaused = () => userPaused;
+let wantPlay = false;
+export const isUserPaused = () => !wantPlay;
+/** 불러오는 중에 멈춘 곡이 뒤늦게 재생을 시작하면 다시 멈출 때까지의 시각 */
+let holdUntil = 0;
+/** 곡을 불러올 때마다 늘어나는 번호 (이전에 부탁한 곡 찾기 결과 무시) */
+let loadSeq = 0;
 
 /** 곡 → 실제로 틀 영상. 노래/동영상 설정에 따라 바깥(useAudioVersion)에서 바꿔 끼운다 */
 export type SourceResolver = (track: Track) => { videoId: string; duration?: number };
@@ -110,7 +119,7 @@ export function setSourceResolver(fn: SourceResolver) {
 export const sourceOf = (t: Track) => resolveSource(t);
 let consecutiveErrors = 0;
 
-/** 재생 위치가 없는 오류 코드: Spotify 곡과 같은 곡을 YouTube Music에서 찾지 못함 */
+/** YouTube 플레이어에는 없는 오류 코드: Spotify 곡과 같은 곡을 YouTube Music에서 찾지 못함 */
 export const NOT_FOUND_ERROR = -404;
 
 /**
@@ -170,9 +179,6 @@ export function attachEngine(e: Engine) {
 
 const toItems = (tracks: Track[], from?: string): QueueItem[] => tracks.map((track) => ({ uid: uid(), track, ...(from ? { from } : {}) }));
 
-/** 같은 곡인지 비교할 키 (Spotify 곡은 YouTube 곡으로 바뀌어도 원래 ID로) */
-const trackKey = (t: Track) => t.sourceId ?? t.videoId;
-
 /** first를 맨 앞에 두고 나머지를 무작위로 섞는다 */
 function shuffleWithFirst(items: QueueItem[], first: QueueItem | undefined): QueueItem[] {
   if (!first) return shuffleArray(items);
@@ -180,6 +186,21 @@ function shuffleWithFirst(items: QueueItem[], first: QueueItem | undefined): Que
 }
 
 const POSITION_KEY = 'om-position';
+
+/**
+ * 저장할 대기열. 보통은 전부 저장하고, 아주 길면 지금 곡 주변만 남긴다.
+ * (바뀌지 않았으면 같은 객체를 돌려줘서 다시 저장하지 않게 한다)
+ */
+const MAX_SAVED = 3000;
+let savedCache: { queue: QueueItem[]; index: number; out: { queue: QueueItem[]; index: number } } | null = null;
+function savedQueue(queue: QueueItem[], index: number) {
+  if (queue.length <= MAX_SAVED) return { queue, index };
+  if (savedCache?.queue !== queue || savedCache.index !== index) {
+    const from = Math.min(Math.max(0, index - 500), queue.length - MAX_SAVED);
+    savedCache = { queue, index, out: { queue: queue.slice(from, from + MAX_SAVED), index: index - from } };
+  }
+  return savedCache.out;
+}
 
 export const usePlayer = create<PlayerState>()(
   persist(
@@ -205,6 +226,9 @@ export const usePlayer = create<PlayerState>()(
       /** 현재 인덱스의 곡을 엔진에 로드 */
       const loadCurrent = (autoplay = true, start = 0) => {
         const item = get().queue[get().index];
+        const seq = ++loadSeq;
+        wantPlay = autoplay;
+        holdUntil = 0;
         if (!item) {
           set({ status: 'idle', position: 0, duration: 0 });
           return;
@@ -213,19 +237,26 @@ export const usePlayer = create<PlayerState>()(
           // YouTube Music에서 같은 곡을 찾은 뒤 다시 로드
           engine?.pause();
           set({ status: autoplay ? 'loading' : 'paused', position: start, duration: item.track.duration ?? 0, playingId: null });
+          const stale = () => seq !== loadSeq || get().queue[get().index]?.uid !== item.uid;
           resolveItem(item.uid)
             .then((ok) => {
-              if (get().queue[get().index]?.uid !== item.uid) return;
-              if (ok) loadCurrent(autoplay, start);
+              if (stale()) return;
+              // 찾는 동안 누른 재생·일시정지와 옮긴 위치를 따른다
+              if (ok) loadCurrent(wantPlay, get().position);
               else get()._onEngineError(NOT_FOUND_ERROR);
             })
-            .catch(() => {
-              if (get().queue[get().index]?.uid === item.uid) get()._onEngineError(NOT_FOUND_ERROR);
+            .catch((err) => {
+              if (stale()) return;
+              if (err instanceof ApiError && err.status === 0) {
+                // 네트워크가 끊긴 것: 다음 곡도 못 찾을 테니 넘기지 않고 멈춘다 (재생을 누르면 다시 찾는다)
+                wantPlay = false;
+                set({ status: 'idle' });
+                toast(err.message);
+              } else get()._onEngineError(NOT_FOUND_ERROR);
             });
           return;
         }
         cancelPendingSeek();
-        if (autoplay) userPaused = false;
         const src = resolveSource(item.track);
         const dur = src.duration ?? item.track.duration;
         set({ status: autoplay ? 'loading' : 'paused', position: start, duration: dur ?? 0, playingId: src.videoId });
@@ -238,7 +269,6 @@ export const usePlayer = create<PlayerState>()(
         loadCurrent(autoplay);
       };
 
-      /** 대기열 끝에서 '모두 반복'으로 처음으로 돌아갈 때. 셔플 중이면 새 순서로 다시 섞는다 */
       /** '모두 반복'으로 한 바퀴를 다 돌았을 때: 셔플 중이면 새 순서로 다시 섞는다 */
       const reshuffleForNextRound = () => {
         const s = get();
@@ -262,6 +292,7 @@ export const usePlayer = create<PlayerState>()(
         source: null,
         shuffle: false,
         originalOrder: null,
+        sourceKeys: null,
         repeat: 'off',
         status: 'idle',
         position: 0,
@@ -284,7 +315,7 @@ export const usePlayer = create<PlayerState>()(
             index = 0;
           }
           consecutiveErrors = 0;
-          set({ queue: items, index, source, shuffle, originalOrder });
+          set({ queue: items, index, source, shuffle, originalOrder, sourceKeys: source?.path ? tracks.map(trackKey) : null });
           loadCurrent(opts.autoplay ?? true);
         },
 
@@ -325,6 +356,7 @@ export const usePlayer = create<PlayerState>()(
           } else if (i === s.index) {
             if (!queue.length) {
               engine?.pause();
+              wantPlay = false;
               set({ queue, index: 0, originalOrder, status: 'idle', position: 0, duration: 0 });
               return;
             }
@@ -357,7 +389,8 @@ export const usePlayer = create<PlayerState>()(
 
         clearQueue: () => {
           engine?.pause();
-          set({ queue: [], index: 0, status: 'idle', position: 0, duration: 0, source: null, originalOrder: null });
+          wantPlay = false;
+          set({ queue: [], index: 0, status: 'idle', position: 0, duration: 0, source: null, originalOrder: null, sourceKeys: null });
         },
 
         togglePlay: () => {
@@ -370,18 +403,25 @@ export const usePlayer = create<PlayerState>()(
         play: () => {
           const s = get();
           if (!s.queue.length) return;
-          userPaused = false;
-          if (s.status === 'idle' || s.status === 'ended') {
-            // 새로고침 후 복원된 상태이거나 끝난 상태 → 다시 로드
+          if (s.status === 'idle' || s.status === 'ended' || !s.playingId) {
+            // 새로고침 후 복원된 상태이거나, 끝났거나, 아직 틀 영상을 찾지 못한 상태 → 다시 로드
             loadCurrent(true, s.status === 'ended' ? 0 : s.position);
             return;
           }
+          wantPlay = true;
+          holdUntil = 0;
           engine?.play();
         },
 
         pause: () => {
-          userPaused = true;
+          const { status } = get();
+          wantPlay = false;
           engine?.pause();
+          if (status === 'loading' || status === 'buffering') {
+            // 아직 소리가 나기 전이면 플레이어가 '멈춤'을 알려 주지 않을 수 있다
+            holdUntil = Date.now() + 3000;
+            set({ status: 'paused' });
+          }
         },
 
         next: () => {
@@ -408,8 +448,8 @@ export const usePlayer = create<PlayerState>()(
         seek: (seconds) => {
           const d = get().duration;
           const t = Math.max(0, d ? Math.min(seconds, d - 0.5) : seconds);
-          set({ position: t });
           if (get().status === 'idle') {
+            set({ position: t });
             loadCurrent(false, t);
             return;
           }
@@ -421,6 +461,8 @@ export const usePlayer = create<PlayerState>()(
             pendingSeek.sentAt = Date.now();
             engine?.seek(pendingSeek.target);
           }, SEEK_DEBOUNCE_MS);
+          // 곡 끝부분으로 옮기면 이 순간 바로 다음 곡으로 넘어갈 수 있다. 위의 예약보다 늦게 바꿔야 그 예약이 함께 취소된다
+          set({ position: t });
         },
 
         seekBy: (delta) => get().seek(get().position + delta),
@@ -498,6 +540,9 @@ export const usePlayer = create<PlayerState>()(
           if (isSpotifyId(item.track.videoId)) return goTo(nextIndex);
           cancelPendingSeek();
           consecutiveErrors = 0;
+          loadSeq++;
+          wantPlay = true;
+          holdUntil = 0;
           const src = resolveSource(item.track);
           const dur = src.duration ?? item.track.duration;
           set({ index: nextIndex, position: 0, duration: dur ?? 0, status: 'loading', playingId: src.videoId });
@@ -517,70 +562,21 @@ export const usePlayer = create<PlayerState>()(
         },
 
         syncFromSource: (path, latest) => {
-          const s = get();
-          const current = s.queue[s.index];
-          // 원래 순서 (셔플 중이면 셔플 전 순서)
-          const byUid = new Map(s.queue.map((q) => [q.uid, q]));
-          const natural = s.shuffle && s.originalOrder ? s.originalOrder.map((u) => byUid.get(u)).filter((q): q is QueueItem => !!q) : s.queue;
-          for (const q of s.queue) if (!natural.includes(q)) natural.push(q);
-          if (!natural.some((q) => q.from === path)) return null;
-
-          // 최신 목록 순서대로: 이미 있던 곡은 그대로(Spotify 곡은 찾아 둔 YouTube 곡 유지), 없던 곡은 새로
-          const pool = new Map<string, QueueItem[]>();
-          for (const q of natural) {
-            if (q.from !== path) continue;
-            const k = trackKey(q.track);
-            pool.set(k, [...(pool.get(k) ?? []), q]);
-          }
-          let added = 0;
-          const ordered = latest.map((t) => {
-            const old = pool.get(trackKey(t))?.shift();
-            if (old) return old.track.sourceId ? old : { ...old, track: t };
-            added++;
-            return { uid: uid(), track: t, from: path };
-          });
-          const kept = new Set(ordered.map((q) => q.uid));
-          const removedItems = natural.filter((q) => q.from === path && !kept.has(q.uid) && q.uid !== current?.uid);
-
-          // 직접 추가한 곡(과 원본에서 빠졌지만 재생 중인 곡)은 바로 앞에 있던 재생목록 곡 뒤에 그대로 둔다
-          const anchored = new Map<string, QueueItem[]>();
-          let anchor = '';
-          for (const q of natural) {
-            if (q.from === path && kept.has(q.uid)) anchor = q.uid;
-            else if (q.from !== path || q.uid === current?.uid) anchored.set(anchor, [...(anchored.get(anchor) ?? []), q]);
-          }
-          const newNatural = [...(anchored.get('') ?? []), ...ordered.flatMap((q) => [q, ...(anchored.get(q.uid) ?? [])])];
-
-          const before = natural.filter((q) => !removedItems.includes(q)).map((q) => q.uid);
-          const after = newNatural.filter((q) => byUid.has(q.uid)).map((q) => q.uid);
-          const reordered = before.join() !== after.join();
-          const metaChanged = ordered.some((q) => byUid.has(q.uid) && byUid.get(q.uid)!.track !== q.track && JSON.stringify(byUid.get(q.uid)!.track) !== JSON.stringify(q.track));
-          if (!added && !removedItems.length && !reordered && !metaChanged) return null;
-
-          const updated = new Map(newNatural.map((q) => [q.uid, q]));
-          let queue: QueueItem[];
-          let originalOrder = s.originalOrder;
-          if (s.shuffle) {
-            // 셔플 중: 지금 순서는 유지하고, 빠진 곡은 지우고, 새 곡은 아직 안 들은 쪽에 무작위로 끼운다
-            queue = s.queue.filter((q) => updated.has(q.uid)).map((q) => updated.get(q.uid)!);
-            const at = Math.max(0, queue.findIndex((q) => q.uid === current?.uid));
-            for (const q of newNatural.filter((x) => !byUid.has(x.uid))) {
-              const pos = at + 1 + Math.floor(Math.random() * (queue.length - at));
-              queue.splice(pos, 0, q);
-            }
-            originalOrder = newNatural.map((q) => q.uid);
-          } else {
-            queue = newNatural;
-          }
-          const index = current ? Math.max(0, queue.findIndex((q) => q.uid === current.uid)) : 0;
-          set({ queue, index, originalOrder });
-          // 대기열이 비어 있던 경우가 아니면 재생은 그대로 이어진다
-          return { added, removed: removedItems.length, reordered };
+          const r = syncQueue(get(), path, latest);
+          // 재생은 그대로 이어진다
+          if (r) set(r.patch);
+          return r?.result ?? null;
         },
 
         _onEngineState: (state) => {
+          if (!wantPlay && Date.now() < holdUntil && (state === 'playing' || state === 'buffering')) {
+            // 불러오는 중에 멈췄는데 뒤늦게 시작함
+            engine?.pause();
+            return;
+          }
           switch (state) {
             case 'playing': {
+              wantPlay = true;
               consecutiveErrors = 0;
               const d = engine?.getDuration() ?? 0;
               set({ status: 'playing', ...(d > 0 ? { duration: d } : {}) });
@@ -615,6 +611,15 @@ export const usePlayer = create<PlayerState>()(
         _onEngineError: (code) => {
           const s = get();
           const item = s.current();
+          // 재생하려던 게 아니면(새로고침 뒤 준비만 하던 곡) 조용히 두고, 재생을 누를 때 다시 시도한다
+          if (!wantPlay) {
+            set({ status: 'idle' });
+            return;
+          }
+          const stop = () => {
+            wantPlay = false;
+            set({ status: 'idle' });
+          };
           const reason =
             code === NOT_FOUND_ERROR
               ? 'YouTube Music에서 같은 곡을 찾지 못했습니다'
@@ -626,13 +631,19 @@ export const usePlayer = create<PlayerState>()(
           toast(`${item ? `'${item.track.title}': ` : ''}${reason}`);
           consecutiveErrors++;
           if (consecutiveErrors >= Math.min(8, s.queue.length)) {
-            set({ status: 'paused' });
-            toast('연속으로 재생할 수 없는 곡이 많아 재생을 멈췄습니다');
+            stop();
+            if (s.queue.length > 1) toast('연속으로 재생할 수 없는 곡이 많아 재생을 멈췄습니다');
             return;
           }
-          if (s.index < s.queue.length - 1) setTimeout(() => goTo(get().index + 1), 600);
-          else if (s.repeat === 'all') setTimeout(wrapAround, 600);
-          else set({ status: 'paused' });
+          const last = s.index >= s.queue.length - 1;
+          if (last && s.repeat !== 'all') return stop();
+          // 안내를 읽을 틈을 두고 넘어간다. 그 사이 사용자가 다른 곡으로 옮겼으면 그대로 둔다
+          setTimeout(() => {
+            if (get().queue[get().index]?.uid !== item?.uid) return;
+            if (!wantPlay) set({ status: 'idle' });
+            else if (get().index >= get().queue.length - 1) wrapAround();
+            else goTo(get().index + 1);
+          }, 600);
         },
 
         _tick: () => {
@@ -659,12 +670,13 @@ export const usePlayer = create<PlayerState>()(
     {
       name: 'om-player',
       version: 1,
+      storage: lazyStorage(),
       partialize: (s) => ({
-        queue: s.queue.slice(0, 1000),
-        index: s.index,
+        ...savedQueue(s.queue, s.index),
         source: s.source,
         shuffle: s.shuffle,
         originalOrder: s.originalOrder,
+        sourceKeys: s.sourceKeys,
         repeat: s.repeat,
         volume: s.volume,
         muted: s.muted,
@@ -684,16 +696,21 @@ export const usePlayer = create<PlayerState>()(
 );
 
 /** 재생 위치는 자주 바뀌므로 별도 키에 가끔 저장한다 */
-let lastSaved = 0;
-usePlayer.subscribe((s) => {
-  const now = Date.now();
-  if (now - lastSaved < 3000) return;
-  lastSaved = now;
+const savePosition = () => {
   try {
-    localStorage.setItem(POSITION_KEY, String(Math.floor(s.position)));
+    localStorage.setItem(POSITION_KEY, String(Math.floor(usePlayer.getState().position)));
   } catch {
     /* noop */
   }
+};
+let lastSaved = 0;
+usePlayer.subscribe((s, prev) => {
+  const now = Date.now();
+  // 곡이 바뀌면 바로 저장한다 (새로고침했을 때 이전 곡의 위치에서 시작하지 않게)
+  if (now - lastSaved < 3000 && s.index === prev.index && s.queue === prev.queue) return;
+  lastSaved = now;
+  savePosition();
 });
+onLeave(savePosition);
 
 export const player = () => usePlayer.getState();

@@ -52,20 +52,24 @@ function loadIframeApi(): Promise<typeof YT> {
   if (window.YT?.Player) return Promise.resolve(window.YT);
   if (apiPromise) return apiPromise;
   apiPromise = new Promise((resolve, reject) => {
+    // 실패하면 다음에 재생할 때 다시 불러올 수 있게 비워 둔다
+    const fail = (message: string) => {
+      clearTimeout(timer);
+      apiPromise = null;
+      reject(new Error(message));
+    };
+    const timer = setTimeout(() => fail('YouTube 플레이어 로딩 시간이 초과되었습니다.'), 20_000);
     const prev = window.onYouTubeIframeAPIReady;
     window.onYouTubeIframeAPIReady = () => {
       prev?.();
+      clearTimeout(timer);
       resolve(window.YT);
     };
     const script = document.createElement('script');
     script.src = 'https://www.youtube.com/iframe_api';
     script.async = true;
-    script.onerror = () => {
-      apiPromise = null;
-      reject(new Error('YouTube 플레이어 스크립트를 불러오지 못했습니다.'));
-    };
+    script.onerror = () => fail('YouTube 플레이어 스크립트를 불러오지 못했습니다.');
     document.head.appendChild(script);
-    setTimeout(() => reject(new Error('YouTube 플레이어 로딩 시간이 초과되었습니다.')), 20_000);
   });
   return apiPromise;
 }
@@ -78,7 +82,10 @@ declare global {
 
 export class YouTubeEngine implements Engine {
   private player: YT.Player | null = null;
+  private el: HTMLElement | null = null;
   private ready = false;
+  /** 플레이어 스크립트를 불러오지 못했는지 (다음에 곡을 틀 때 다시 시도) */
+  private failed = false;
   private pending: { videoId: string; opts: LoadOptions } | null = null;
   private volume = 100;
   private muted = false;
@@ -91,10 +98,12 @@ export class YouTubeEngine implements Engine {
 
   mount(el: HTMLElement) {
     if (this.player) return;
-    const target = document.createElement('div');
-    el.appendChild(target);
+    this.el = el;
+    this.failed = false;
     loadIframeApi()
       .then((YTApi) => {
+        const target = document.createElement('div');
+        el.appendChild(target);
         this.player = new YTApi.Player(target, {
           width: '100%',
           height: '100%',
@@ -128,7 +137,10 @@ export class YouTubeEngine implements Engine {
           },
         });
       })
-      .catch((err: Error) => this.events.onFatal(err.message));
+      .catch((err: Error) => {
+        this.failed = true;
+        this.events.onFatal(err.message);
+      });
   }
 
   private applyVolume() {
@@ -152,7 +164,8 @@ export class YouTubeEngine implements Engine {
 
   load(videoId: string, opts: LoadOptions) {
     if (!this.player || !this.ready) {
-      this.pending = { videoId, opts };
+      this.pending = { videoId, opts: { ...opts } };
+      if (this.failed && this.el) this.mount(this.el);
       return;
     }
     this.videoId = videoId;
@@ -164,9 +177,12 @@ export class YouTubeEngine implements Engine {
 
   play() {
     if (this.ready) this.player?.playVideo();
+    // 플레이어가 아직 준비 중이면 준비된 뒤에 따른다
+    else if (this.pending) this.pending.opts.autoplay = true;
   }
   pause() {
     if (this.ready) this.player?.pauseVideo();
+    else if (this.pending) this.pending.opts.autoplay = false;
   }
   seek(seconds: number) {
     if (this.ready) this.player?.seekTo(seconds, true);
@@ -253,8 +269,10 @@ const SC_PARAMS = 'auto_play=false&visual=true&show_artwork=true&hide_related=tr
 export class SoundCloudEngine implements Engine {
   private el: HTMLElement | null = null;
   private widget: ScWidget | null = null;
+  private widgetReady = false;
   private iframe: HTMLIFrameElement | null = null;
-  private loading: { videoId: string; opts: LoadOptions } | null = null;
+  /** 불러오는 중이면, 다 불러온 뒤 바로 재생할지 */
+  private loading: { autoplay: boolean } | null = null;
   private volume = 100;
   private muted = false;
   private time = 0;
@@ -316,9 +334,26 @@ export class SoundCloudEngine implements Engine {
     this.widget?.setVolume(this.muted ? 0 : Math.min(100, Math.round(this.volume * trackGain(this.videoId))));
   }
 
+  /** 이미 만든 임베드 플레이어에 지금 곡을 불러온다 */
+  private loadInWidget(SC: ScApi) {
+    const gen = this.gen;
+    if (!this.videoId) return;
+    this.widget?.load(scTrackUrl(this.videoId), {
+      auto_play: false,
+      visual: true,
+      show_artwork: true,
+      hide_related: true,
+      show_comments: false,
+      show_teaser: false,
+      callback: () => this.onLoaded(SC, gen),
+    });
+  }
+
   /** 불러온 곡이 준비되면 */
-  private onLoaded(SC: ScApi, gen: number, autoplay: boolean) {
+  private onLoaded(SC: ScApi, gen: number) {
     if (gen !== this.gen || !this.widget) return;
+    const autoplay = this.loading?.autoplay ?? false;
+    this.loading = null;
     this.bindAll(SC, this.widget, gen);
     this.applyVolume();
     this.widget.getDuration((ms) => gen === this.gen && ms > 0 && (this.duration = ms / 1000));
@@ -334,7 +369,7 @@ export class SoundCloudEngine implements Engine {
     this.startAt = opts.start ?? 0;
     this.playing = false;
     this.duration = opts.durationHint ?? 0;
-    this.loading = { videoId, opts };
+    this.loading = { autoplay: opts.autoplay };
     this.events.onState(opts.autoplay ? 'buffering' : 'cued');
     loadScApi()
       .then((SC) => {
@@ -353,27 +388,22 @@ export class SoundCloudEngine implements Engine {
           this.widget = w;
           w.bind(SC.Widget.Events.READY, () => {
             w.unbind(SC.Widget.Events.READY);
-            this.onLoaded(SC, this.gen, this.loading?.opts.autoplay ?? false);
+            this.widgetReady = true;
+            // 준비되는 동안 다른 곡으로 바뀌었으면 그 곡을 다시 불러온다
+            if (gen === this.gen) this.onLoaded(SC, gen);
+            else this.loadInWidget(SC);
           });
-        } else {
-          this.widget.load(url, {
-            auto_play: false,
-            visual: true,
-            show_artwork: true,
-            hide_related: true,
-            show_comments: false,
-            show_teaser: false,
-            callback: () => this.onLoaded(SC, gen, opts.autoplay),
-          });
-        }
+        } else if (this.widgetReady) this.loadInWidget(SC);
       })
       .catch((err: Error) => gen === this.gen && this.events.onFatal(err.message));
   }
 
   play() {
-    this.widget?.play();
+    if (this.loading) this.loading.autoplay = true;
+    else this.widget?.play();
   }
   pause() {
+    if (this.loading) this.loading.autoplay = false;
     this.widget?.pause();
   }
   seek(seconds: number) {
@@ -483,6 +513,7 @@ export class FakeEngine implements Engine {
   private duration = 0;
   private playing = false;
   private timer: ReturnType<typeof setInterval> | null = null;
+  private starting: ReturnType<typeof setTimeout> | undefined;
   private el: HTMLElement | null = null;
 
   constructor(private events: EngineEvents = noopEvents) {
@@ -508,10 +539,11 @@ export class FakeEngine implements Engine {
     this.time = opts.start ?? 0;
     this.duration = opts.durationHint ?? 200;
     this.stopTimer();
+    clearTimeout(this.starting);
     this.playing = false;
     if (opts.autoplay) {
       this.events.onState('buffering');
-      setTimeout(() => this.play(), 300);
+      this.starting = setTimeout(() => this.play(), 300);
     } else {
       this.events.onState('cued');
     }
@@ -534,6 +566,7 @@ export class FakeEngine implements Engine {
 
   pause() {
     this.stopTimer();
+    clearTimeout(this.starting);
     if (this.playing) {
       this.playing = false;
       this.events.onState('paused');

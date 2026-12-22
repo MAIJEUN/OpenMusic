@@ -3,6 +3,7 @@
  * 비공식 웹 API라 언제든 막힐 수 있어서, 실패하면 조용히 null을 돌려주고 다른 가사를 쓴다.
  */
 import type { LyricLine, LyricWord } from '../shared/types.js';
+import { fetchWithTimeout } from './http.js';
 
 const BASE = 'https://music.163.com';
 const HEADERS = {
@@ -53,7 +54,7 @@ const norm = (s: string) => s.toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
 async function search(q: string): Promise<NeteaseSong[]> {
   // /api/search/get/web은 암호화된 응답을 주므로 PC 클라이언트용 검색을 쓴다
   const url = `${BASE}/api/cloudsearch/pc?${new URLSearchParams({ s: q, type: '1', offset: '0', limit: '15' })}`;
-  const res = await fetch(url, { headers: HEADERS });
+  const res = await fetchWithTimeout(url, { headers: HEADERS });
   if (!res.ok) return [];
   const data = (await res.json()) as { result?: { songs?: NeteaseSong[] } };
   return data.result?.songs ?? [];
@@ -88,7 +89,7 @@ export async function neteaseWordLyrics(q: NeteaseQuery): Promise<{ lines: Lyric
   for (const { s, dur } of scored.slice(0, 3)) {
     const v = '-1';
     const params = new URLSearchParams({ id: String(s.id), cp: 'false', lv: v, kv: v, tv: v, rv: v, yv: v, ytv: v, yrv: v });
-    const res = await fetch(`${BASE}/api/song/lyric/v1?${params}`, { headers: HEADERS });
+    const res = await fetchWithTimeout(`${BASE}/api/song/lyric/v1?${params}`, { headers: HEADERS });
     if (!res.ok) continue;
     const data = (await res.json()) as { yrc?: { lyric?: string } };
     const lines = data.yrc?.lyric ? parseYrc(data.yrc.lyric) : [];

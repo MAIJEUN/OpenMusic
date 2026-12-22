@@ -24,6 +24,9 @@ function applyPalette(p: Palette, force = false) {
   const root = document.documentElement.style;
   root.setProperty('--theme-1', rgbCss(p.primary));
   root.setProperty('--theme-2', rgbCss(p.secondary));
+  // 긴 목록 안에서 쓰는, 전환 중간값이 없는 색 (global.css의 .track-list 참고)
+  root.setProperty('--theme-1-to', rgbCss(p.primary));
+  root.setProperty('--theme-2-to', rgbCss(p.secondary));
   document.querySelector('meta[name="theme-color"]')?.setAttribute('content', rgbCss(p.secondary));
 }
 

@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import type { Track } from '../../shared/types';
+import { lazyStorage } from '../lib/storage';
 
 /** 링크로 불러와 사이드바에 등록된 재생목록(또는 앨범). 읽기 전용 */
 export interface SavedCollection {
@@ -88,11 +89,27 @@ export function likedInfo(liked: LikedTrack[]): CollectionInfo {
   return { kind: 'liked', id: LIKED_ID, title: '좋아요 표시한 음악', subtitle: `자동 재생목록 • ${liked.length}곡` };
 }
 
-const stripLiked = ({ likedAt: _likedAt, ...t }: LikedTrack): Track => {
-  void _likedAt;
+// 같은 곡은 늘 같은 객체로 돌려줘서, 하나를 좋아요 해도 목록 전체가 다시 그려지지 않게 한다
+const strippedLiked = new WeakMap<LikedTrack, Track>();
+const stripLiked = (liked: LikedTrack): Track => {
+  let t = strippedLiked.get(liked);
+  if (!t) {
+    const { likedAt: _likedAt, ...rest } = liked;
+    void _likedAt;
+    t = rest;
+    strippedLiked.set(liked, t);
+  }
   return t;
 };
 export const likedTracks = (liked: LikedTrack[]) => liked.map(stripLiked);
+
+/** 좋아요 한 곡인지 (곡 줄마다 목록 전체를 훑지 않게 ID 모음을 한 번만 만든다) */
+const likedIds = new WeakMap<LikedTrack[], Set<string>>();
+export function isLikedIn(liked: LikedTrack[], videoId: string): boolean {
+  let ids = likedIds.get(liked);
+  if (!ids) likedIds.set(liked, (ids = new Set(liked.map((t) => t.videoId))));
+  return ids.has(videoId);
+}
 
 interface LibraryState {
   saved: SavedCollection[];
@@ -217,7 +234,7 @@ export const useLibrary = create<LibraryState>()(
           }),
         })),
 
-      isLiked: (videoId) => get().liked.some((t) => t.videoId === videoId),
+      isLiked: (videoId) => isLikedIn(get().liked, videoId),
       toggleLike: (t) => {
         const liked = get().isLiked(t.videoId);
         set((s) => ({
@@ -232,6 +249,7 @@ export const useLibrary = create<LibraryState>()(
     }),
     {
       name: 'om-library',
+      storage: lazyStorage(150),
       version: 4,
       partialize: (s) => ({ saved: s.saved, playlists: s.playlists, liked: s.liked, deleted: s.deleted }),
       migrate: (persisted) => {

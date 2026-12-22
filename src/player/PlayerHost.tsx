@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { isSpotifyId } from '../../shared/links';
 import { api } from '../lib/api';
 import { artistNames } from '../lib/format';
 import { thumbSize } from '../lib/thumb';
@@ -37,7 +38,11 @@ export function PlayerHost() {
     const events: EngineEvents = {
       onState: (s) => usePlayer.getState()._onEngineState(s),
       onError: (code) => usePlayer.getState()._onEngineError(code),
-      onFatal: (msg) => toast(msg),
+      onFatal: (msg) => {
+        toast(msg);
+        // 재생 버튼을 다시 누르면 플레이어부터 다시 불러온다
+        if (usePlayer.getState().status !== 'idle') usePlayer.setState({ status: 'idle' });
+      },
     };
     api
       .config()
@@ -47,17 +52,18 @@ export function PlayerHost() {
         // 플레이어 두 개를 번갈아 써서 크로스페이드를 지원한다
         const engine: Engine = new DualEngine((ev) => (cfg.mock ? new FakeEngine(ev) : new SwitchEngine((e) => new YouTubeEngine(e), ev)), events);
         engine.mount(hostRef.current);
-        const { volume, muted, queue, index, position } = usePlayer.getState();
+        const { volume, muted, queue, index, position, status } = usePlayer.getState();
         engine.setVolume(volume);
         engine.setMuted(muted);
         engineRef.current = engine;
         attachEngine(engine);
-        // 새로고침 후 마지막 곡을 대기 상태로 준비
+        // 새로고침 후 마지막 곡을 대기 상태로 준비 (플레이어가 준비되기 전에 재생을 눌렀으면 바로 재생).
+        // 아직 YouTube 곡으로 바꾸지 않은 Spotify 곡은 재생을 누를 때 찾는다
         const item = queue[index];
-        if (item) {
+        if (item && !isSpotifyId(item.track.videoId)) {
           const src = sourceOf(item.track);
           usePlayer.setState({ playingId: src.videoId });
-          engine.load(src.videoId, { autoplay: false, start: position, durationHint: src.duration ?? item.track.duration });
+          engine.load(src.videoId, { autoplay: status === 'loading', start: position, durationHint: src.duration ?? item.track.duration });
         }
       });
     const tick = setInterval(() => usePlayer.getState()._tick(), 250);
@@ -154,7 +160,7 @@ function useMediaSession() {
       artist: artistNames(t.artists),
       album: t.album?.name ?? '',
       artwork: art
-        ? [96, 256, 512].map((s) => ({ src: thumbSize(art, s) ?? art, sizes: `${s}x${s}` }))
+        ? [96, 256, 480].map((s) => ({ src: thumbSize(art, s) ?? art, sizes: `${s}x${s}` }))
         : [],
     });
   }, [item]);

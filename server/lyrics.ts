@@ -7,6 +7,7 @@
  */
 import type { Innertube } from 'youtubei.js';
 import type { LyricLine, LyricWord, Lyrics } from '../shared/types.js';
+import { fetchWithTimeout } from './http.js';
 import { findKey } from './json.js';
 import { neteaseWordLyrics } from './netease.js';
 import { textOf, trackFromListItem } from './normalize.js';
@@ -94,7 +95,6 @@ interface LrclibItem {
   syncedLyrics: string | null;
 }
 
-/** LRC 형식: [mm:ss.xx] 가사 (한 줄에 시간 여러 개 가능) */
 /** Enhanced LRC의 단어 시간: "<00:12.34> 단어 <00:12.80> 단어" */
 function parseLrcWords(body: string, lineStart: number): { text: string; words?: LyricWord[] } {
   const parts = [...body.matchAll(/<(\d+):(\d+(?:\.\d+)?)>([^<]*)/g)];
@@ -173,7 +173,7 @@ async function lrclibSearch(q: LyricsQuery): Promise<LrclibItem[]> {
   }
   tries.push(`${LRCLIB}/search?${new URLSearchParams({ q: `${titles[0]} ${q.artist ?? ''}`.trim() })}`);
   for (const url of tries) {
-    const res = await fetch(url, { headers: { 'User-Agent': UA, 'Lrclib-Client': UA } });
+    const res = await fetchWithTimeout(url, { headers: { 'User-Agent': UA, 'Lrclib-Client': UA } });
     if (!res.ok) continue;
     const list = (await res.json()) as LrclibItem[];
     if (Array.isArray(list) && list.length) return list;
@@ -199,8 +199,6 @@ async function lrclib(q: LyricsQuery): Promise<Lyrics | null> {
   if (!text) return null;
   return { text, source: '출처: LRCLIB', synced: synced?.length ? synced : undefined, duration: pick.duration || undefined };
 }
-
-/* ------------------------------ 합치기 ------------------------------ */
 
 /* ------------------------------ 커버곡 ------------------------------ */
 
@@ -232,7 +230,6 @@ const normKey = (s: string) => s.toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
 /** 다른 버전(리믹스·반주·커버·'From 애니' 등)으로 보이는 제목 — 원곡 후보에서 뒤로 미룬다 */
 const VARIANT = /(remix|instrumental|inst\.?|karaoke|off\s*vocal|cover|カバー|커버|翻唱|ver\.|version|from\s|style|acoustic|piano|lofi|lo-fi|sped|slowed|nightcore|8d|feat\.?\s)/i;
 
-/** 커버곡 제목으로 원곡 후보(YouTube Music의 노래)를 찾는다. 앞쪽일수록 원곡일 가능성이 크다 */
 /** 영상 설명란 (원곡·작곡가 표기를 원곡 찾기 힌트로 쓴다) */
 async function videoDescription(yt: Innertube, videoId: string): Promise<string> {
   if (videoId.includes(':')) return '';
@@ -246,6 +243,7 @@ async function videoDescription(yt: Innertube, videoId: string): Promise<string>
 }
 
 /**
+ * 커버곡 제목으로 원곡 후보(YouTube Music의 노래)를 찾는다. 앞쪽일수록 원곡일 가능성이 크다.
  * strict: 제목에 커버 표시가 없는 곡(가수 본인 곡일 수 있음) — 제목이 완전히 같고 길이도 비슷한 곡만 원곡으로 본다.
  * 그렇지 않으면 다른 곡 가사(예: iCONiC → Icon)를 가져오는 경우가 생긴다.
  */

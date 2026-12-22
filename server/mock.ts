@@ -119,7 +119,8 @@ export const mockProvider: Provider = {
       };
     }
     const seed = [...id].reduce((a, c) => a + c.charCodeAt(0), 0);
-    const total = 60 + (seed % 90);
+    // PLmockBig: 1300곡짜리 큰 재생목록 (성능 확인용)
+    const total = id === 'PLmockBig' ? 1300 : 60 + (seed % 90);
     const first = Math.min(total, 100);
     const detail: CollectionDetail = {
       kind: 'playlist',

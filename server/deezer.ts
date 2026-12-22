@@ -4,6 +4,7 @@
  * 음량값(gain — 곡 전체의 평균 음량, 대략 LUFS)을 쓴다. 공개 API라 키가 필요 없다.
  */
 import type { Loudness, LoudnessQuery } from '../shared/types.js';
+import { fetchWithTimeout } from './http.js';
 import { titleCandidates } from './lyrics.js';
 
 const API = 'https://api.deezer.com';
@@ -12,6 +13,15 @@ const API = 'https://api.deezer.com';
 type AnyNode = any;
 
 const norm = (s: string) => s.toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
+
+/** Deezer는 요청이 너무 많을 때도 200으로 답하고 본문에 error를 넣는다. '음량 정보 없음'으로 기억되지 않게 오류로 던진다 */
+async function get(path: string): Promise<AnyNode> {
+  const res = await fetchWithTimeout(`${API}${path}`);
+  if (!res.ok) throw new Error(`Deezer ${res.status}`);
+  const data: AnyNode = await res.json();
+  if (data?.error) throw new Error(`Deezer: ${data.error.message ?? data.error.type ?? '오류'}`);
+  return data;
+}
 
 export async function deezerLoudness(q: LoudnessQuery): Promise<Loudness | null> {
   const titles = titleCandidates(q.title, q.artist);
@@ -23,8 +33,7 @@ export async function deezerLoudness(q: LoudnessQuery): Promise<Loudness | null>
     .filter(Boolean);
 
   const search = async (query: string, limit: number): Promise<AnyNode[]> => {
-    const res = await fetch(`${API}/search?${new URLSearchParams({ q: query, limit: String(limit) })}`);
-    return res.ok ? (((await res.json()) as AnyNode)?.data ?? []) : [];
+    return (await get(`/search?${new URLSearchParams({ q: query, limit: String(limit) })}`))?.data ?? [];
   };
   const titleKey = norm(q.title);
   const rate = (list: AnyNode[], byDuration: boolean) =>
@@ -61,9 +70,7 @@ export async function deezerLoudness(q: LoudnessQuery): Promise<Loudness | null>
 
   for (const { t } of scored.slice(0, 2)) {
     // 검색 결과에는 gain이 없어서 곡 정보를 따로 받는다
-    const r = await fetch(`${API}/track/${t.id}`);
-    if (!r.ok) continue;
-    const full: AnyNode = await r.json();
+    const full = await get(`/track/${t.id}`);
     const gain = Number(full?.gain);
     if (Number.isFinite(gain) && gain !== 0) {
       return { loudness: gain, source: 'deezer', match: `${full.artist?.name ?? ''} - ${full.title ?? ''}` };

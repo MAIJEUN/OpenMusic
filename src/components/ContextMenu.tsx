@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useUi } from '../store/ui';
 
 export function ContextMenu() {
@@ -23,26 +23,61 @@ export function ContextMenu() {
     setPos({ left, top });
   }, [menu]);
 
+  // 열리면 첫 항목으로 초점을 옮기고, 닫히면 메뉴를 연 버튼으로 돌려준다
+  useLayoutEffect(() => {
+    if (!menu) return;
+    const opener = document.activeElement as HTMLElement | null;
+    ref.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus({ preventScroll: true });
+    return () => {
+      if (opener?.isConnected) opener.focus({ preventScroll: true });
+    };
+  }, [menu]);
+
   useEffect(() => {
     if (!menu) return;
-    const onDown = (e: Event) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) close();
+    const outside = (e: Event) => {
+      if (!ref.current?.contains(e.target as Node)) close();
     };
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && close();
     const t = setTimeout(() => {
-      window.addEventListener('pointerdown', onDown, true);
-      window.addEventListener('wheel', close, { passive: true });
+      window.addEventListener('pointerdown', outside, true);
+      window.addEventListener('wheel', outside, { passive: true });
       window.addEventListener('resize', close);
     });
-    window.addEventListener('keydown', onKey);
+    // 안드로이드의 뒤로 가기로 메뉴만 닫는다 (지원하는 브라우저만)
+    const watcher = 'CloseWatcher' in window ? new CloseWatcher() : null;
+    if (watcher) watcher.onclose = close;
     return () => {
       clearTimeout(t);
-      window.removeEventListener('pointerdown', onDown, true);
-      window.removeEventListener('wheel', close);
+      window.removeEventListener('pointerdown', outside, true);
+      window.removeEventListener('wheel', outside);
       window.removeEventListener('resize', close);
-      window.removeEventListener('keydown', onKey);
+      watcher?.destroy();
     };
   }, [menu, close]);
+
+  const onKeyDown = (e: ReactKeyboardEvent) => {
+    if (e.key === 'Escape' || e.key === 'Tab') {
+      e.preventDefault();
+      e.stopPropagation();
+      close();
+      return;
+    }
+    const items = [...(ref.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])];
+    const at = items.indexOf(document.activeElement as HTMLElement);
+    const to =
+      e.key === 'ArrowDown'
+        ? (at + 1) % items.length
+        : e.key === 'ArrowUp'
+          ? (at <= 0 ? items.length : at) - 1
+          : e.key === 'Home'
+            ? 0
+            : e.key === 'End'
+              ? items.length - 1
+              : -1;
+    if (to < 0) return;
+    e.preventDefault();
+    items[to]?.focus();
+  };
 
   if (!menu) return null;
   return (
@@ -52,16 +87,19 @@ export function ContextMenu() {
         ref={ref}
         className="menu"
         role="menu"
+        aria-label="작업 메뉴"
+        onKeyDown={onKeyDown}
         style={pos ? { left: pos.left, top: pos.top } : { left: -9999, top: -9999 }}
       >
         {menu.items.map((item, i) =>
           item === 'divider' ? (
-            <div key={`d${i}`} className="menu__divider" />
+            <div key={i} className="menu__divider" role="separator" />
           ) : (
             <button
-              key={item.label}
+              key={i}
               type="button"
               role="menuitem"
+              tabIndex={-1}
               className={`menu__item ${item.danger ? 'menu__item--danger' : ''}`}
               onClick={() => {
                 close();

@@ -3,6 +3,7 @@ import type { OriginalSong, Track } from '../../shared/types';
 import type { CollectionInfo } from './library';
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import { lazyStorage } from '../lib/storage';
 
 export interface Toast {
   id: number;
@@ -189,6 +190,7 @@ export const useUi = create<UiState>()(
     }),
     {
       name: 'om-ui',
+      storage: lazyStorage(),
       partialize: (s) => ({
         sidebarCollapsed: s.sidebarCollapsed,
         npMode: s.npMode,

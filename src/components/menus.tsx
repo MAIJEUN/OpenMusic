@@ -93,11 +93,10 @@ export function trackMenuItems(track: Track, opts: TrackMenuOptions = {}): MenuS
         toast('재생목록에서 삭제했습니다', {
           actionLabel: '실행취소',
           action: () => {
-            const l = useLibrary.getState();
-            if (l.addToPlaylist(id, [track]) && index >= 0) {
-              const len = l.playlists.find((x) => x.id === id)?.tracks.length ?? 0;
-              l.movePlaylistTrack(id, len - 1, Math.min(index, len - 1));
-            }
+            if (!lib.addToPlaylist(id, [track]) || index < 0) return;
+            // 맨 끝에 추가된 곡을 원래 자리로
+            const last = (useLibrary.getState().playlists.find((x) => x.id === id)?.tracks.length ?? 0) - 1;
+            lib.movePlaylistTrack(id, last, Math.min(index, last));
           },
         });
       },

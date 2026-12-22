@@ -1,11 +1,13 @@
-import { DndContext, MouseSensor, TouchSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from '@dnd-kit/core';
-import { restrictToVerticalAxis } from './dndModifiers';
-import { SortableContext, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable';
+import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { Fragment, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
+import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type RefObject } from 'react';
 import { useAsync } from '../hooks/useAsync';
+import { useNearbyRange } from '../hooks/useChunkedRange';
+import { useMedia } from '../hooks/useMedia';
+import { useLinger } from '../hooks/useLinger';
 import { MdDragIndicator, MdMusicNote, MdRefresh, MdVisibilityOff, MdKeyboardArrowDown, MdMoreVert, MdPause, MdPlayArrow, MdPlaylistAdd, MdSkipNext, MdSkipPrevious } from 'react-icons/md';
-import { Link } from 'react-router-dom';
+import { flushSync } from 'react-dom';
+import { Link, useLocation } from 'react-router-dom';
 import type { Counterpart, LyricLine, LyricWord, Lyrics, Track } from '../../shared/types';
 import { api } from '../lib/api';
 import { skipSegments } from '../lib/sponsorblock';
@@ -17,6 +19,7 @@ import { Equalizer } from './Equalizer';
 import { IconButton } from './IconButton';
 import { openMenuFromEvent, saveTracksTo, trackMenuItems } from './menus';
 import { CurrentHeart, PlayPauseIcon, ProgressBar, RepeatButton, ShuffleButton } from './PlayerBar';
+import { justDragged, SortableList } from './sortable';
 import { Thumb } from './Thumb';
 
 const TABS: { id: NowPlayingTab; label: string }[] = [
@@ -64,6 +67,10 @@ export function NowPlaying() {
   const setMode = useUi((s) => s.setNpMode);
   const setVideoSlot = useUi((s) => s.setVideoSlot);
   const item = usePlayer((s) => s.queue[s.index]);
+  // 닫혀 있을 때는 대기열·가사를 그리지 않는다 (닫히는 애니메이션이 끝날 때까지는 남겨 둔다)
+  const showPanel = useLinger(open, 350);
+  /** '전체 가사'로 보고 있는 곡 (화면을 닫았다 열어도 유지) */
+  const [plainFor, setPlainFor] = useState<string | null>(null);
 
   // 큐가 비면 닫기
   useEffect(() => {
@@ -97,11 +104,11 @@ export function NowPlaying() {
                 </IconButton>
               </div>
               <div className="np__mode">
-                <div className="np__toggle" role="tablist">
-                  <button type="button" className={mode === 'song' ? 'is-active' : ''} onClick={() => setMode('song')}>
+                <div className="np__toggle" role="group" aria-label="재생할 버전">
+                  <button type="button" aria-pressed={mode === 'song'} className={mode === 'song' ? 'is-active' : ''} onClick={() => setMode('song')}>
                     노래
                   </button>
-                  <button type="button" className={mode === 'video' ? 'is-active' : ''} onClick={() => setMode('video')}>
+                  <button type="button" aria-pressed={mode === 'video'} className={mode === 'video' ? 'is-active' : ''} onClick={() => setMode('video')}>
                     동영상
                   </button>
                 </div>
@@ -158,8 +165,10 @@ export function NowPlaying() {
                 ))}
               </div>
               <div className={`np__panel ${tab === 'lyrics' ? 'np__panel--lyrics' : ''}`}>
-                {tab === 'upnext' && <UpNextPanel onNavigate={() => setOpen(false)} />}
-                {tab === 'lyrics' && <LyricsPanel key={t.videoId} track={t} />}
+                {showPanel && tab === 'upnext' && <UpNextPanel onClose={() => setOpen(false)} />}
+                {showPanel && tab === 'lyrics' && (
+                  <LyricsPanel key={t.videoId} track={t} plain={plainFor === t.videoId} onPlain={(v) => setPlainFor(v ? t.videoId : null)} />
+                )}
               </div>
             </div>
           </div>
@@ -182,41 +191,52 @@ function MobileTimes() {
 
 /* ------------------------------ 다음 트랙 ------------------------------ */
 
-function UpNextPanel({ onNavigate }: { onNavigate: () => void }) {
+/** 대기열 줄 높이. global.css의 .queue-item과 같아야 한다 */
+const QUEUE_ROW_H = 56;
+
+function UpNextPanel({ onClose }: { onClose: () => void }) {
   const queue = usePlayer((s) => s.queue);
   const index = usePlayer((s) => s.index);
   const source = usePlayer((s) => s.source);
-  const open = useUi((s) => s.nowPlayingOpen);
+  const location = useLocation();
   const listRef = useRef<HTMLDivElement>(null);
+  // 좁은 화면에서는 목록이 화면 전체와 함께 스크롤되어 지금 곡으로 맞춰 줄 수 없다. 지난 곡을 접어서 지금 곡부터 보이게 한다
+  const narrow = useMedia('(max-width: 640px)');
+  const [showPast, setShowPast] = useState(false);
+  const start = narrow && !showPast ? index : 0;
+  const { from, to, above, below } = useNearbyRange(queue.length - start, index - start, QUEUE_ROW_H);
+  const ids = useMemo(() => queue.map((q) => q.uid), [queue]);
 
-  const sensors = useSensors(
-    // 마우스: 6px 이상 움직이면 끌기 시작 (그냥 클릭은 재생)
-    useSensor(MouseSensor, { activationConstraint: { distance: 6 } }),
-    // 터치: 길게 누르면 끌기 시작 (그냥 쓸어 넘기면 스크롤)
-    useSensor(TouchSensor, { activationConstraint: { delay: 220, tolerance: 8 } }),
-  );
-
-  // 현재 곡이 보이도록 스크롤
-  useEffect(() => {
-    if (!open) return;
+  // 현재 곡이 보이도록 스크롤 (열 때는 바로, 곡이 넘어갈 때는 부드럽게)
+  const opened = useRef(false);
+  useLayoutEffect(() => {
+    const behavior = opened.current ? 'smooth' : 'instant';
+    opened.current = true;
     // 패널 자체가 스크롤 영역일 때만 패널 안에서 스크롤한다 (모바일에서 페이지 전체가 밀리지 않도록)
     const panel = listRef.current?.closest('.np__panel') as HTMLElement | null;
     const el = listRef.current?.querySelector('.queue-item--current') as HTMLElement | null;
     if (!panel || !el || getComputedStyle(panel).overflowY !== 'auto') return;
     const top = el.offsetTop - panel.offsetTop;
     if (top < panel.scrollTop || top + el.offsetHeight > panel.scrollTop + panel.clientHeight) {
-      panel.scrollTo({ top: top - 120, behavior: 'smooth' });
+      panel.scrollTo({ top: top - 120, behavior });
     }
-  }, [index, open]);
+  }, [index]);
 
-  const onDragEnd = (e: DragEndEvent) => {
-    drag.active = false;
-    drag.endedAt = Date.now();
-    if (!e.over || e.active.id === e.over.id) return;
-    const from = queue.findIndex((q) => q.uid === e.active.id);
-    const to = queue.findIndex((q) => q.uid === e.over!.id);
-    player().moveInQueue(from, to);
+  // 지난 곡을 펼칠 때 지금 곡이 화면에서 같은 자리에 있도록 그만큼 스크롤한다 (지난 곡은 위로 올려서 본다)
+  const openPast = () => {
+    const at = () => listRef.current?.querySelector('.queue-item--current')?.getBoundingClientRect().top ?? 0;
+    const before = at();
+    flushSync(() => setShowPast(true));
+    const scroller = listRef.current?.closest('.np__layout');
+    if (scroller) scroller.scrollTop += at() - before;
   };
+
+  const space = (rows: number, sensor: RefObject<HTMLDivElement | null>, side: string) =>
+    rows > 0 && (
+      <div className="range-space" style={{ height: rows * QUEUE_ROW_H }} aria-hidden>
+        <div ref={sensor} className={`range-sensor range-sensor--${side}`} />
+      </div>
+    );
 
   return (
     <div className="upnext" ref={listRef}>
@@ -226,7 +246,16 @@ function UpNextPanel({ onNavigate }: { onNavigate: () => void }) {
             <>
               <span className="upnext__source-label">재생 중인 출처</span>
               {source.path ? (
-                <Link className="upnext__source-title link" to={source.path} onClick={onNavigate}>
+                <Link
+                  className="upnext__source-title link"
+                  to={source.path}
+                  onClick={(e) => {
+                    // 다른 페이지로 가면 이 화면은 저절로 닫힌다. 이미 그 페이지 위라면 닫기만 한다
+                    if (location.pathname + location.search !== source.path) return;
+                    e.preventDefault();
+                    onClose();
+                  }}
+                >
                   {source.title}
                 </Link>
               ) : (
@@ -245,33 +274,26 @@ function UpNextPanel({ onNavigate }: { onNavigate: () => void }) {
           <MdPlaylistAdd /> 저장
         </button>
       </div>
-      <DndContext
-        sensors={sensors}
-        collisionDetection={closestCenter}
-        onDragStart={() => (drag.active = true)}
-        onDragEnd={onDragEnd}
-        onDragCancel={() => {
-          drag.active = false;
-          drag.endedAt = Date.now();
-        }}
-        modifiers={[restrictToVerticalAxis]}
-      >
-        <SortableContext items={queue.map((q) => q.uid)} strategy={verticalListSortingStrategy}>
-          {queue.map((q, i) => (
-            <QueueRow key={q.uid} item={q} current={i === index} past={i < index} />
+      {start > 0 && (
+        <button type="button" className="upnext__past" onClick={openPast}>
+          지난 곡 {start}개 보기
+        </button>
+      )}
+      <div className="queue-list" role="list" aria-label="다음 트랙">
+        <SortableList ids={ids} onMove={(a, b) => player().moveInQueue(a, b)}>
+          {space(from, above, 'above')}
+          {queue.slice(start + from, start + to).map((q, n) => (
+            <QueueRow key={q.uid} item={q} current={start + from + n === index} past={start + from + n < index} />
           ))}
-        </SortableContext>
-      </DndContext>
+          {space(queue.length - start - to, below, 'below')}
+        </SortableList>
+      </div>
     </div>
   );
 }
 
-/** 끌기 상태: 끌어서 놓은 직후의 클릭(=곡 재생)과 길게 누를 때의 메뉴를 막는 데 쓴다 */
-const drag = { active: false, endedAt: 0 };
-const justDragged = () => drag.active || Date.now() - drag.endedAt < 250;
-
-function QueueRow({ item, current, past }: { item: QueueItem; current: boolean; past: boolean }) {
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: item.uid });
+const QueueRow = memo(function QueueRow({ item, current, past }: { item: QueueItem; current: boolean; past: boolean }) {
+  const { listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: item.uid });
   const status = usePlayer((s) => (current ? s.status : 'idle'));
   const playing = current && (status === 'playing' || status === 'buffering' || status === 'loading');
   const t = item.track;
@@ -290,10 +312,12 @@ function QueueRow({ item, current, past }: { item: QueueItem; current: boolean; 
       style={{ transform: CSS.Translate.toString(transform), transition }}
       className={`queue-item ${current ? 'queue-item--current' : ''} ${past ? 'queue-item--past' : ''} ${isDragging ? 'queue-item--dragging' : ''}`}
       onClick={() => !justDragged() && player().jumpTo(item.uid)}
+      onKeyDown={(e) => e.key === 'Enter' && e.target === e.currentTarget && player().jumpTo(item.uid)}
       onContextMenu={menu}
-      {...attributes}
       {...listeners}
       role="listitem"
+      tabIndex={0}
+      aria-current={current || undefined}
       title="클릭해서 재생 · 끌어서 순서 변경"
     >
       <div className="queue-item__thumb">
@@ -327,11 +351,11 @@ function QueueRow({ item, current, past }: { item: QueueItem; current: boolean; 
       </div>
     </div>
   );
-}
+});
 
 /* ------------------------------ 가사 ------------------------------ */
 
-function LyricsPanel({ track }: { track: Track }) {
+function LyricsPanel({ track, plain, onPlain }: { track: Track; plain: boolean; onPlain: (plain: boolean) => void }) {
   const playingId = usePlayer((s) => s.playingId) ?? track.videoId;
   const playDuration = usePlayer((s) => s.duration);
   // 노래 ↔ 뮤직비디오 짝: 가사는 노래(음원) 시간 기준이라 뮤직비디오를 틀 때는 시간을 옮겨야 한다
@@ -347,21 +371,19 @@ function LyricsPanel({ track }: { track: Track }) {
   // 영상별 가사 설정 (숨기기 / 직접 고른 원곡)
   const override = useUi((s) => s.lyricsOverrides[track.videoId]);
   const setOverride = (o: LyricsOverride | null) => useUi.getState().setLyricsOverride(track.videoId, o);
-  const { loading, data } = useAsync<Lyrics | null>(
+  const { loading, data, error, reload } = useAsync<Lyrics | null>(
     () =>
       cpState.loading || override?.hidden
         ? cpState.loading
           ? new Promise<Lyrics | null>(() => {})
           : Promise.resolve(null)
-        : api
-            .lyrics(song?.videoId ?? playingId, {
-              title: track.title,
-              artist: artistNames(track.artists),
-              album: track.album?.name,
-              duration: Math.round(song?.duration || playDuration || track.duration || 0) || undefined,
-              original: override?.original,
-            })
-            .catch(() => null),
+        : api.lyrics(song?.videoId ?? playingId, {
+            title: track.title,
+            artist: artistNames(track.artists),
+            album: track.album?.name,
+            duration: Math.round(song?.duration || playDuration || track.duration || 0) || undefined,
+            original: override?.original,
+          }),
     [track.videoId, cpState.loading, override?.hidden, override?.original?.videoId],
   );
   // 가사가 다른 곡으로 잡혔을 때: 다른 원곡 후보 고르기 / 이 영상에서 숨기기
@@ -379,7 +401,7 @@ function LyricsPanel({ track }: { track: Track }) {
     items.push({ label: '이 영상에서 가사 숨기기', icon: <MdVisibilityOff />, onSelect: () => setOverride({ hidden: true }) });
     openMenuFromEvent(e, items);
   };
-  const [mode, setMode] = useState<'synced' | 'plain'>('synced');
+  const mode = plain ? 'plain' : 'synced';
 
   // 자동 싱크: 지금 재생 중인 영상의 시간으로 가사 시간을 옮긴다
   const sponsor = useAsync(() => skipSegments(playingId), [playingId]);
@@ -427,6 +449,15 @@ function LyricsPanel({ track }: { track: Track }) {
         </button>
       </div>
     );
+  if (error)
+    return (
+      <div className="panel-empty">
+        가사를 불러오지 못했습니다
+        <button type="button" className="btn btn--outline lyrics__restore" onClick={reload}>
+          다시 시도
+        </button>
+      </div>
+    );
   if (!data) return <div className="panel-empty">가사를 사용할 수 없습니다</div>;
   const synced = !!auto && mode === 'synced';
 
@@ -434,11 +465,11 @@ function LyricsPanel({ track }: { track: Track }) {
     <div className="lyrics">
       {auto ? (
         <div className="lyrics__bar">
-          <div className="lyrics__switch" role="tablist">
-            <button type="button" className={mode === 'synced' ? 'is-active' : ''} onClick={() => setMode('synced')}>
+          <div className="lyrics__switch" role="group" aria-label="가사 보기 방식">
+            <button type="button" aria-pressed={!plain} className={plain ? '' : 'is-active'} onClick={() => onPlain(false)}>
               실시간 가사
             </button>
-            <button type="button" className={mode === 'plain' ? 'is-active' : ''} onClick={() => setMode('plain')}>
+            <button type="button" aria-pressed={plain} className={plain ? 'is-active' : ''} onClick={() => onPlain(true)}>
               전체 가사
             </button>
           </div>
